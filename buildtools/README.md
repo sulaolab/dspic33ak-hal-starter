@@ -9,7 +9,8 @@ the [Dual-Partition Firmware Update Guide](../docs/dual_partition_update.md).
 > [!TIP]
 > Fresh clones can flash/reset immediately. The PKOB4 helper executables are
 > vendored under [`_flash_reset_tools`](./_flash_reset_tools/), and
-> `flashauto.ps1` uses them automatically.
+> `flashauto.ps1` uses them automatically (Python 3.10+ and
+> `python -m pip install -r buildtools/_flash_reset_tools/requirements.txt` are needed once).
 
 ## Scripts
 
@@ -203,7 +204,7 @@ matching bundle SHA-256; it refuses an unverified or stale-paired initial image.
 and CRC manifest checked by the firmware before `*fca5` is enabled. Python 3 is
 required for these dependency-free Intel HEX tools.
 
-`flashauto.ps1` looks for `flash_pkob4.exe` and `reset_pkob4.exe` in this order:
+`flashauto.ps1` looks for `flash_pkob4.cmd` and `reset_pkob4.cmd` in this order:
 
 1. `-ToolsDir`
 2. `FLASH_RESET_TOOLS`
@@ -211,10 +212,12 @@ required for these dependency-free Intel HEX tools.
 4. legacy `.\_flash_reset_tools`
 5. legacy `..\_flash_reset_tools`
 
-The vendored tools are self-contained Windows x64 executables. They do not require
-a separate .NET runtime. MPLAB X must be installed; the tools auto-detect the
-newest MPLAB X installation and use its bundled `mdb.bat`, `ipecmdboost.jar`, and
-Java runtime.
+The vendored tools are Python (`.cmd` wrappers around `pkob4_cli.py`); they use no
+Java and no .NET runtime. They need Python 3.10+ and the packages in
+`_flash_reset_tools/requirements.txt`. MPLAB X must be installed: the tools read the
+PKOB4 tool pack and the dsPIC33AK DFPs from the newest installation at run time.
+A directory given via `-ToolsDir` / `FLASH_RESET_TOOLS` must contain the `.cmd` files
+(an old directory holding only the retired `.exe` files is no longer enough).
 
 For lower-level tool details, see [`_flash_reset_tools/README.md`](./_flash_reset_tools/README.md).
 

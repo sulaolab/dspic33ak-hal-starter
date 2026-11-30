@@ -263,9 +263,10 @@ make and project-generator tools; the generated project makefiles invoke XC-DSC.
 .\buildtools\flashauto.ps1 -Serial 'YOUR_PKOB4_SERIAL' -Device dsPIC33AK512MPS512
 ```
 
-`flashauto.ps1` uses the `flash_pkob4.exe` and `reset_pkob4.exe` tools vendored
-under `buildtools/_flash_reset_tools`, so a fresh clone can flash and reset
-without a separate tool install. To use a different copy, set `FLASH_RESET_TOOLS`
+`flashauto.ps1` uses the `flash_pkob4.cmd` and `reset_pkob4.cmd` tools (Python,
+Java-free) vendored under `buildtools/_flash_reset_tools`, so a fresh clone can
+flash and reset without a separate tool install beyond
+`python -m pip install -r buildtools/_flash_reset_tools/requirements.txt`. To use a different copy, set `FLASH_RESET_TOOLS`
 or pass `-ToolsDir`; the legacy root `./_flash_reset_tools` and sibling
 `../_flash_reset_tools` locations are also checked as fallbacks. The script
 auto-detects the serial number if only one PKOB4 is connected; pass
