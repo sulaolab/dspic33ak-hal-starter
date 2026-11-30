@@ -265,8 +265,8 @@ make and project-generator tools; the generated project makefiles invoke XC-DSC.
 
 `-Device` defaults to empty, meaning auto-detect: the flash tool reads the Device ID and
 prints the chip. Giving `-Device` makes it a guard (a chip whose Device ID names another
-part is refused before anything is erased). The reset step needs no device; it is given
-`--device` only with an explicit `-ResetDevice`.
+part is refused before anything is erased). The reset step needs no device and never
+checks one (`-ResetDevice` is still accepted for existing callers but ignored, with a warning).
 
 `flashauto.ps1` uses the `flash_pkob4.cmd` and `reset_pkob4.cmd` tools (Python,
 Java-free) vendored under `buildtools/_flash_reset_tools`, so a fresh clone can

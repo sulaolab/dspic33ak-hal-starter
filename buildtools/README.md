@@ -194,8 +194,8 @@ Run these from the repository root:
 ```
 
 `-Device` defaults to empty (auto-detect from the chip's Device ID); giving it makes it a
-guard for the flash step. The reset step needs no device and gets `--device` only with an
-explicit `-ResetDevice`.
+guard for the flash step. The reset step needs no device and never checks one
+(`-ResetDevice` is still accepted for existing callers but ignored, with a warning).
 
 ## Flash/Reset Tool Lookup
 
