@@ -98,14 +98,16 @@ Main options:
 --serial  <sn>    PKOB4 serial (required for every operation on a board)
 --hex     <path>  HEX file to program (flash only)
 --device  <dev>   Optional. The chip is identified from its Device ID; if given,
-                  it is only checked, and a mismatch fails (exit 3).
+                  it is checked (flash, UDID and reset), and a mismatch fails (exit 3).
+                  For reset the check costs an ICSP entry (which resets and releases
+                  the target anyway) instead of a plain MCLR pulse.
 --reset-after-flash
                   Release the target from reset after a successful flash
 --fast            Flash only: erase just the pages the HEX touches (faster).
                   Refuses if the configuration words on the chip differ from the HEX.
 --backup-before <OUT.hex>
                   Flash only: read the whole chip into OUT.hex first
---retry   <n>     Retry count on failure (default 0)
+--retry   <n>     Retry count on failure (default: flash 0, reset 1, udid 1)
 --verbose         More detail
 --dry-run         Show what would happen, without touching the target
 -h, --help        Usage
@@ -152,13 +154,17 @@ code**, not on the text.
 | exit | meaning |
 |---|---|
 | 0 | ok |
-| 1 | invalid arguments |
-| 2 | PKOB4 / tool pack / DFP / Python package not found |
-| 3 | operation failed (device mismatch, erase/verify failure, script error) |
+| 1 | invalid arguments (including `--probe` without `--serial`) |
+| 2 | not found: PKOB4 serial, HEX file, MPLAB packs (`scripts.xml` / DFP), Python package |
+| 3 | operation failed: no PKOB4 connected for `--list`, device mismatch, erase/verify failure, script error, every probe failed |
 | 5 | unexpected exception |
+| 6 | the operation succeeded but the target could not be left running (ExitTMOD / MCLR release failed). Not retried; replug or power-cycle the board. For `read_udid_pkob4` the UDID is still printed |
 
-The old exit codes 4 (still timed out after retries) and 6 (PKOB4 wedged) are no
-longer returned: there is no per-attempt timeout and no Java server to wedge.
+Default `--retry`: flash 0, reset 1, udid 1 (as before). A failed attempt after ICSP
+entry always leaves ICSP and releases the target, and a failed data transfer ends the
+GEN4 session, before the error is reported. The old exit code 4 (still timed out
+after retries) is no longer returned: there is no per-attempt timeout and no Java
+server.
 
 ## Behaviour
 
