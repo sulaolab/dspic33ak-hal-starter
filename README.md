@@ -253,7 +253,7 @@ make and project-generator tools; the generated project makefiles invoke XC-DSC.
 # Reset the board without flashing
 .\buildtools\flashauto.ps1 -Reset
 
-# Clean Boost Java state before the reset step, then flash + reset
+# Kept for compatibility: -CleanJava is a no-op (the Python PKOB4 tool uses no Java)
 .\buildtools\flashauto.ps1 -CleanJava
 
 # List connected PKOB4 serials
@@ -263,9 +263,15 @@ make and project-generator tools; the generated project makefiles invoke XC-DSC.
 .\buildtools\flashauto.ps1 -Serial 'YOUR_PKOB4_SERIAL' -Device dsPIC33AK512MPS512
 ```
 
-`flashauto.ps1` uses the `flash_pkob4.exe` and `reset_pkob4.exe` tools vendored
-under `buildtools/_flash_reset_tools`, so a fresh clone can flash and reset
-without a separate tool install. To use a different copy, set `FLASH_RESET_TOOLS`
+`-Device` defaults to empty, meaning auto-detect: the flash tool reads the Device ID and
+prints the chip. Giving `-Device` makes it a guard (a chip whose Device ID names another
+part is refused before anything is erased). The reset step needs no device and never
+checks one (`-ResetDevice` is still accepted for existing callers but ignored, with a warning).
+
+`flashauto.ps1` uses the `flash_pkob4.cmd` and `reset_pkob4.cmd` tools (Python,
+Java-free) vendored under `buildtools/_flash_reset_tools`, so a fresh clone can
+flash and reset without a separate tool install beyond
+`python -m pip install -r buildtools/_flash_reset_tools/requirements.txt`. To use a different copy, set `FLASH_RESET_TOOLS`
 or pass `-ToolsDir`; the legacy root `./_flash_reset_tools` and sibling
 `../_flash_reset_tools` locations are also checked as fallbacks. The script
 auto-detects the serial number if only one PKOB4 is connected; pass

@@ -106,7 +106,7 @@ firmware.X/dist/dsPIC33AK512/production/firmware.X.production.bundle.verify_repo
 
 Before programming, it requires the report to say `PASS`, extracts the recorded
 bundle SHA-256, recalculates the current bundle SHA-256, and refuses to flash if
-they differ. It then passes the verified bundle path to `flash_pkob4.exe` and
+they differ. It then passes the verified bundle path to `flash_pkob4.cmd` and
 resets the board after programming.
 
 A successful first flash includes:

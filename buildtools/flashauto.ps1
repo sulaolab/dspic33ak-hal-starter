@@ -1,9 +1,8 @@
 # flashauto.ps1 - build-adjacent flash (+reset) helper, board selected by PKOB4 serial.
 #
 # Output: by default the flash/reset tools now print the compact [flash]/[reset]
-# progress log with a 5s heartbeat (proof-of-life during long waits) and pass the
-# MPLAB X report block through. Pass -Verbose to instead stream the raw mdb /
-# IPECMDBoost output (the previous behaviour), or -Quiet to suppress this wrapper's
+# progress log with a 5s heartbeat (proof-of-life during long waits). Pass -Verbose to
+# pass --verbose through to the tools (more detail), or -Quiet to suppress this wrapper's
 # own status lines. See resetauto.ps1 for a reset-only shortcut.
 
 param(
@@ -15,7 +14,7 @@ param(
     [Alias('clean-java')]
     [switch]$CleanJava,
     [string]$Serial = $env:PKOB4_SERIAL,
-    [string]$Device = 'dsPIC33AK512MPS512',
+    [string]$Device = '',
     [string]$ResetDevice,
     [string]$Hex,
     [string]$Configuration,
@@ -195,14 +194,14 @@ function Invoke-ResetJavaCleanup {
     )
 
     if ($DryRun) {
-        Write-Status "Dry-run: would clean PKOB4 Boost Java state before reset."
+        Write-Status "Dry-run: would run reset_pkob4 --clean-java (a no-op: the Python PKOB4 tool uses no Java)."
         return
     }
 
     $cleanupArgs = @('--clean-java')
     if (-not $Quiet) { $cleanupArgs += '--verbose' }
 
-    Write-Status "Cleaning PKOB4 Boost Java state before reset..."
+    Write-Status "-CleanJava is a no-op now (the Python PKOB4 tool uses no Java)."
     Invoke-CheckedExe -Exe $ResetTool -Arguments $cleanupArgs
 }
 
@@ -213,14 +212,14 @@ if ([string]::IsNullOrWhiteSpace($Configuration)) {
     $Configuration = Get-HalStarterActiveConfiguration -ProjectDir $projectDir -Configurations $configurations
 }
 $toolsDir = Resolve-FlashResetToolsDir -RequestedToolsDir $ToolsDir -Root $repoRoot
-$flashTool = Join-Path $toolsDir 'flash_pkob4.exe'
-$resetTool = Join-Path $toolsDir 'reset_pkob4.exe'
+$flashTool = Join-Path $toolsDir 'flash_pkob4.cmd'
+$resetTool = Join-Path $toolsDir 'reset_pkob4.cmd'
 
 if (-not (Test-Path -LiteralPath $flashTool)) {
-    throw "flash_pkob4.exe not found: $flashTool"
+    throw "flash_pkob4.cmd not found: $flashTool"
 }
 if (-not (Test-Path -LiteralPath $resetTool)) {
-    throw "reset_pkob4.exe not found: $resetTool"
+    throw "reset_pkob4.cmd not found: $resetTool"
 }
 
 if ($List) {
@@ -236,10 +235,12 @@ if ($Reset) {
 }
 
 $serialNumber = Resolve-Pkob4Serial -RequestedSerial $Serial -FlashTool $flashTool
-$resetDeviceToken = if ([string]::IsNullOrWhiteSpace($ResetDevice)) {
-    Convert-ToResetDevice -Device $Device
-} else {
-    $ResetDevice
+# A reset is an MCLR pulse and needs no device, so reset_pkob4 never checks one (it only accepts
+# --device). -ResetDevice is therefore kept for existing callers but IGNORED: it is not passed on and
+# nothing is checked, so a different DIM does not stop the reset. Use -Device to guard the FLASH.
+if (-not [string]::IsNullOrWhiteSpace($ResetDevice)) {
+    Write-Warning ("-ResetDevice $ResetDevice is ignored: a reset needs no device, so nothing is checked and " +
+        "a different DIM will NOT stop the reset. Use -Device to guard the flash.")
 }
 
 Write-Status "Root: $repoRoot"
@@ -248,10 +249,10 @@ Write-Status "Tools: $toolsDir"
 Write-Status "Serial: $serialNumber"
 
 if ($Reset) {
-    $resetArgs = @('--serial', $serialNumber, '--device', $resetDeviceToken, '--timeout', $ResetTimeoutSec)
+    $resetArgs = @('--serial', $serialNumber, '--timeout', $ResetTimeoutSec)
     if ($Verbose) { $resetArgs += '--verbose' }
     if ($DryRun) { $resetArgs += '--dry-run' }
-    Write-Status "Reset device token: $resetDeviceToken"
+    Write-Status "Reset device: not checked (a reset needs no device)"
     Write-Status "Reset timeout: ${ResetTimeoutSec}s"
     if ($CleanJava) {
         Invoke-ResetJavaCleanup -ResetTool $resetTool -DryRun $DryRun
@@ -271,21 +272,22 @@ if ($builtAppBuild) {
 } else {
     Write-Status "Last build of this configuration: unknown (not built by build.ps1)"
 }
-Write-Status "Flash device token: $Device"
-Write-Status "Reset device token: $resetDeviceToken"
+Write-Status ("Flash device: " + $(if ($Device) { "$Device (checked against the Device ID)" } else { 'auto-detect (Device ID)' }))
+Write-Status "Reset device: not checked (a reset needs no device)"
 Write-Status "HEX: $hexPath"
 
 $flashArgs = @(
     '--serial', $serialNumber,
-    '--device', $Device,
     '--hex', $hexPath
 )
+if ($Device) { $flashArgs += @('--device', $Device) }
 if ($Verbose) { $flashArgs += '--verbose' }
 if ($DryRun) { $flashArgs += '--dry-run' }
 
 Invoke-CheckedExe -Exe $flashTool -Arguments $flashArgs
 
-$resetArgs = @('--serial', $serialNumber, '--device', $resetDeviceToken, '--timeout', $ResetTimeoutSec)
+$resetArgs = @('--serial', $serialNumber, '--timeout', $ResetTimeoutSec)
+
 if ($Verbose) { $resetArgs += '--verbose' }
 if ($DryRun) { $resetArgs += '--dry-run' }
 
