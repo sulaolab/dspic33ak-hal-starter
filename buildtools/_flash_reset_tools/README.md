@@ -171,15 +171,18 @@ code**, not on the text.
 | 0 | ok |
 | 1 | invalid arguments (including `--probe` without `--serial`, and a negative or non-numeric `--retry`) |
 | 2 | not found: PKOB4 serial, HEX file, MPLAB packs (`scripts.xml` / DFP), Python package |
-| 3 | operation failed: no PKOB4 connected for `--list`, device mismatch, HEX outside the chip's memory map (checked before anything is erased), erase/verify failure, script error, every probe failed |
+| 3 | operation failed: no PKOB4 connected for `--list`, device mismatch, HEX outside the chip's memory map or empty (checked before anything is erased), erase/verify failure, script error, every probe failed |
 | 5 | unexpected exception |
-| 6 | the operation succeeded but the target could not be left running (ExitTMOD / MCLR release failed). Not retried; replug or power-cycle the board. For `read_udid_pkob4` the UDID is still printed. For `--probe`, one board that could not be released gives exit 6 even if the others read fine |
+| 6 | the target may have been left held in reset: ExitTMOD / MCLR release failed, either after the operation succeeded or while another error was being handled (the message then quotes that original error). Not retried; replug or power-cycle the board. For `read_udid_pkob4` the UDID is still printed. For `--probe`, one board that could not be released gives exit 6 even if the others read fine |
 
 Default `--retry`: flash 0, reset 1, udid 1 (as before). A failed attempt after ICSP
 entry always leaves ICSP and releases the target, and a failed data transfer ends the
-GEN4 session, before the error is reported (this includes a lost `EnterTMOD_LV`
-reply: the target may already be in ICSP, so `ExitTMOD` and the MCLR release are still
-attempted). The old exit code 4 (still timed out
+GEN4 session, before the error is reported. This includes a lost `EnterTMOD_LV` or
+`HoldMCLR` reply (the PKOB4 may have executed the command although the answer never
+arrived, so the target may already be in ICSP or held in reset): `ExitTMOD` and the MCLR
+release are still attempted, and reset's MCLR pulse releases MCLR even if the `HoldMCLR`
+reply is lost. If that cleanup fails too, the exit is 6 (not retried) and the message
+quotes the original error. The old exit code 4 (still timed out
 after retries) is no longer returned: there is no per-attempt timeout and no Java
 server.
 
@@ -194,7 +197,8 @@ server.
 - Before anything is erased, **every HEX segment is checked against the chip's memory
   map** from the installed DFP (reset + vector + code sectors, or one configuration
   sector). A HEX with an address outside it (address 0, the OTP / unique-ID zones, a gap
-  between sectors) is refused with exit 3 and nothing is erased or written. The device
+  between sectors) is refused with exit 3 and nothing is erased or written. A HEX with no
+  data at all is refused the same way, before the board is even opened. The device
   list is cached per DFP version and cache-layout version (`devices_v2_*.json` under
   `%LOCALAPPDATA%\pkob4tool`).
 - Writing to stdout / stderr never aborts an operation (a closed pipe is tolerated), so
