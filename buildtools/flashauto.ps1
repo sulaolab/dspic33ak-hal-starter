@@ -14,7 +14,7 @@ param(
     [Alias('clean-java')]
     [switch]$CleanJava,
     [string]$Serial = $env:PKOB4_SERIAL,
-    [string]$Device = 'dsPIC33AK512MPS512',
+    [string]$Device = '',
     [string]$ResetDevice,
     [string]$Hex,
     [string]$Configuration,
@@ -235,11 +235,8 @@ if ($Reset) {
 }
 
 $serialNumber = Resolve-Pkob4Serial -RequestedSerial $Serial -FlashTool $flashTool
-$resetDeviceToken = if ([string]::IsNullOrWhiteSpace($ResetDevice)) {
-    Convert-ToResetDevice -Device $Device
-} else {
-    $ResetDevice
-}
+# A reset is an MCLR pulse and needs no device: only an explicit -ResetDevice makes the tool check it.
+$resetDeviceToken = if ([string]::IsNullOrWhiteSpace($ResetDevice)) { '' } else { $ResetDevice }
 
 Write-Status "Root: $repoRoot"
 Write-Status "Project: $projectDir"
@@ -247,10 +244,11 @@ Write-Status "Tools: $toolsDir"
 Write-Status "Serial: $serialNumber"
 
 if ($Reset) {
-    $resetArgs = @('--serial', $serialNumber, '--device', $resetDeviceToken, '--timeout', $ResetTimeoutSec)
+    $resetArgs = @('--serial', $serialNumber, '--timeout', $ResetTimeoutSec)
+    if ($resetDeviceToken) { $resetArgs += @('--device', $resetDeviceToken) }
     if ($Verbose) { $resetArgs += '--verbose' }
     if ($DryRun) { $resetArgs += '--dry-run' }
-    Write-Status "Reset device token: $resetDeviceToken"
+    Write-Status ("Reset device check: " + $(if ($resetDeviceToken) { $resetDeviceToken } else { 'none (a reset needs no device)' }))
     Write-Status "Reset timeout: ${ResetTimeoutSec}s"
     if ($CleanJava) {
         Invoke-ResetJavaCleanup -ResetTool $resetTool -DryRun $DryRun
@@ -270,21 +268,23 @@ if ($builtAppBuild) {
 } else {
     Write-Status "Last build of this configuration: unknown (not built by build.ps1)"
 }
-Write-Status "Flash device token: $Device"
-Write-Status "Reset device token: $resetDeviceToken"
+Write-Status ("Flash device: " + $(if ($Device) { "$Device (checked against the Device ID)" } else { 'auto-detect (Device ID)' }))
+Write-Status ("Reset device check: " + $(if ($resetDeviceToken) { $resetDeviceToken } else { 'none (a reset needs no device)' }))
 Write-Status "HEX: $hexPath"
 
 $flashArgs = @(
     '--serial', $serialNumber,
-    '--device', $Device,
     '--hex', $hexPath
 )
+if ($Device) { $flashArgs += @('--device', $Device) }
 if ($Verbose) { $flashArgs += '--verbose' }
 if ($DryRun) { $flashArgs += '--dry-run' }
 
 Invoke-CheckedExe -Exe $flashTool -Arguments $flashArgs
 
-$resetArgs = @('--serial', $serialNumber, '--device', $resetDeviceToken, '--timeout', $ResetTimeoutSec)
+$resetArgs = @('--serial', $serialNumber, '--timeout', $ResetTimeoutSec)
+
+if ($resetDeviceToken) { $resetArgs += @('--device', $resetDeviceToken) }
 if ($Verbose) { $resetArgs += '--verbose' }
 if ($DryRun) { $resetArgs += '--dry-run' }
 
