@@ -97,10 +97,9 @@ Main options:
                   (requires --serial SN[,SN]; this RESETS those boards)
 --serial  <sn>    PKOB4 serial (required for every operation on a board)
 --hex     <path>  HEX file to program (flash only)
---device  <dev>   Optional. The chip is identified from its Device ID; if given,
-                  it is checked (flash, UDID and reset), and a mismatch fails (exit 3).
-                  For reset the check costs an ICSP entry (which resets and releases
-                  the target anyway) instead of a plain MCLR pulse.
+--device  <dev>   Optional everywhere; the chip is always identified from its Device
+                  ID (see "Device type" below). flash / UDID: an optional guard.
+                  reset: accepted and NOT checked (a plain MCLR pulse).
 --reset-after-flash
                   Release the target from reset after a successful flash
 --fast            Flash only: erase just the pages the HEX touches (faster).
@@ -116,6 +115,22 @@ Main options:
 Accepted for command-line compatibility and **ignored**: `--timeout`,
 `--warm-timeout`, `--cold-timeout`, `--reset-device`, `--check-java`,
 `--shutdown-boost`, `--clean-java` (there is no Java / Boost server any more).
+
+### Device type (`--device`)
+
+The PKOB4 does not know which chip is on the DIM (it only knows the base board), so the
+tool reads the **Device ID over ICSP** (about 0.3 s, resets the target) and looks the
+name up in the installed DFPs. `--device` is therefore never needed:
+
+- `flash_pkob4`: omit it and the detected device is printed (`auto-detected from the
+  Device ID`). Give it (`dsPIC33AK512MPS512` or `33AK512MPS512`, any case) as a
+  **guard**: if the Device ID names another chip, the flash is refused (exit 3) before
+  anything is erased, and the target is released so the old image keeps running. Use it
+  to stop an image built for one chip from going onto a swapped DIM.
+- `read_udid_pkob4`: the same optional guard.
+- `reset_pkob4`: **`--device` is accepted and not checked.** A reset is an MCLR pulse
+  that needs no device (the old exe needed a token only because the Java IPECMDBoost it
+  drove did), so a wrong device name after a DIM swap can no longer fail a reset.
 
 ### UDID read
 
@@ -154,15 +169,17 @@ code**, not on the text.
 | exit | meaning |
 |---|---|
 | 0 | ok |
-| 1 | invalid arguments (including `--probe` without `--serial`) |
+| 1 | invalid arguments (including `--probe` without `--serial`, and a negative or non-numeric `--retry`) |
 | 2 | not found: PKOB4 serial, HEX file, MPLAB packs (`scripts.xml` / DFP), Python package |
-| 3 | operation failed: no PKOB4 connected for `--list`, device mismatch, erase/verify failure, script error, every probe failed |
+| 3 | operation failed: no PKOB4 connected for `--list`, device mismatch, HEX outside the chip's memory map (checked before anything is erased), erase/verify failure, script error, every probe failed |
 | 5 | unexpected exception |
-| 6 | the operation succeeded but the target could not be left running (ExitTMOD / MCLR release failed). Not retried; replug or power-cycle the board. For `read_udid_pkob4` the UDID is still printed |
+| 6 | the operation succeeded but the target could not be left running (ExitTMOD / MCLR release failed). Not retried; replug or power-cycle the board. For `read_udid_pkob4` the UDID is still printed. For `--probe`, one board that could not be released gives exit 6 even if the others read fine |
 
 Default `--retry`: flash 0, reset 1, udid 1 (as before). A failed attempt after ICSP
 entry always leaves ICSP and releases the target, and a failed data transfer ends the
-GEN4 session, before the error is reported. The old exit code 4 (still timed out
+GEN4 session, before the error is reported (this includes a lost `EnterTMOD_LV`
+reply: the target may already be in ICSP, so `ExitTMOD` and the MCLR release are still
+attempted). The old exit code 4 (still timed out
 after retries) is no longer returned: there is no per-attempt timeout and no Java
 server.
 
@@ -174,6 +191,14 @@ server.
 - `flash` default = chip erase + program memory + configuration words + full
   verify (what `mdb program` did). The target is left **held in reset** unless
   `--reset-after-flash` is given.
+- Before anything is erased, **every HEX segment is checked against the chip's memory
+  map** from the installed DFP (reset + vector + code sectors, or one configuration
+  sector). A HEX with an address outside it (address 0, the OTP / unique-ID zones, a gap
+  between sectors) is refused with exit 3 and nothing is erased or written. The device
+  list is cached per DFP version and cache-layout version (`devices_v2_*.json` under
+  `%LOCALAPPDATA%\pkob4tool`).
+- Writing to stdout / stderr never aborts an operation (a closed pipe is tolerated), so
+  a caller that stops reading the output cannot turn a good flash into a failure.
 - No power command is ever sent (Curiosity boards are self-powered; the target
   Vdd must read >= 2.7 V).
 - Stale replies are drained on open and close (a left-over zero-length packet

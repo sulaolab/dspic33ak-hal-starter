@@ -1,7 +1,7 @@
 """Command-line front ends, argument- and exit-code-compatible with the retired .NET/Java exes.
 
   flash_pkob4      --serial SN --hex F [--reset-after-flash] [--device D] [--fast] [--backup-before OUT]
-  reset_pkob4      --serial SN [--device D] | --list [--probe --serial SN[,SN] | --probe-all]
+  reset_pkob4      --serial SN | --list [--probe --serial SN[,SN] | --probe-all]   (--device accepted, not checked)
   read_udid_pkob4  --serial SN [--device D]
 Accepted for compatibility and ignored (no Java any more): --timeout --warm-timeout --cold-timeout
 --reset-device --check-java --shutdown-boost --clean-java.
@@ -14,7 +14,9 @@ exit codes (same meaning as the old exes)
     all probes failed)
   5 unexpected exception
   6 the operation itself succeeded but the target could not be left running: ExitTMOD or the MCLR
-    release failed (flash --reset-after-flash, reset, UDID read). Not retried; replug / power-cycle.
+    release failed (flash --reset-after-flash, reset, UDID read, or any board of a --probe). Not
+    retried; replug / power-cycle. For --probe it outranks 0 and 3: one stuck board is reported even
+    if the others read fine.
 default --retry: flash 0, reset 1, udid 1 (as before).
 """
 import argparse
@@ -39,11 +41,24 @@ def _norm(tok):
     return tok.lower().replace("dspic", "") if tok else None
 
 
+def _retries(text):
+    """argparse type for --retry: an integer >= 0 (the old exes rejected a negative count as exit 1;
+    a negative value here would otherwise skip every attempt and report a bogus operation failure)."""
+    try:
+        n = int(text)
+    except ValueError:
+        n = -1
+    if n < 0:
+        raise argparse.ArgumentTypeError("must be an integer >= 0")
+    return n
+
+
 def _common(ap):
     ap.add_argument("--serial")
-    ap.add_argument("--device", help="optional check only: the device is identified from its Device ID")
+    ap.add_argument("--device", help="optional guard for flash / read_udid: refuse if the Device ID names another "
+                                     "chip (omit it to auto-detect). Ignored by reset: a reset needs no device")
     ap.add_argument("--list", action="store_true", help="list connected PKOB4 serials (no target contact)")
-    ap.add_argument("--retry", type=int, default=None, help="retries after attempt 1 (flash 0, reset/udid 1)")
+    ap.add_argument("--retry", type=_retries, default=None, help="retries after attempt 1 (flash 0, reset/udid 1)")
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     for legacy in ("--timeout", "--warm-timeout", "--cold-timeout", "--reset-device"):
@@ -78,18 +93,23 @@ def _list(probe=False, only=None, probe_all=False):
               "(or pass --probe-all if you are sure no board is in use)", file=sys.stderr)
         return USAGE_ERR
     print(f"Probing PKOB4: {len(sns)}  (by Device ID -- this resets each probed board)")
-    ok = 0
+    ok = stuck = 0
     for s in sns:
         try:
             with ops.open_tool(s) as pk:
                 t = ops.Target(pk)
                 with t:
                     print(f"  {s}   {t.name}   Device Id 0x{t.devid:04x}")
-                    ok += 1
-                if t.leave_error:
+                if t.leave_error:  # known only once the `with` has left ICSP
                     print(f"  {s}   <probe read OK but {t.leave_error}>")
+                    stuck += 1
+                else:
+                    ok += 1
         except Exception as e:  # keep probing the others
             print(f"  {s}   <probe failed: {e}>")
+    # A board left held in reset is the worst outcome of a probe, so it outranks "some probes read OK".
+    if stuck:
+        return LEAVE_FAILED
     return 0 if ok else FAILED
 
 
@@ -121,8 +141,15 @@ def _run(tag, a, body):
 
 
 def _check_device(t, a):
-    if a.device and _norm(a.device) != _norm(t.name):
-        raise RuntimeError(f"device mismatch: --device {a.device} but the target is {t.name}")
+    """--device is an opt-in guard (flash, read_udid): the chip is always identified from its Device
+    ID, and a --device that names another chip refuses to go on. Returns how the device is known."""
+    if not a.device:
+        return "auto-detected from the Device ID"
+    if _norm(a.device) != _norm(t.name):
+        raise RuntimeError(f"device mismatch: --device {a.device} but the target is {t.name} "
+                           f"(Device Id 0x{t.devid:04X}); the DIM may have been swapped: "
+                           "omit --device to auto-detect, or pass the right one")
+    return f"matches --device {a.device}"
 
 
 def flash_main(argv):
@@ -154,8 +181,12 @@ def flash_main(argv):
         with ops.open_tool(a.serial) as pk:
             t = ops.Target(pk, release=a.reset_after_flash)
             with t:
-                print(f"[flash] target {t.name} (Device Id 0x{t.devid:04X}, Vdd {t.vdd} mV)", flush=True)
-                _check_device(t, a)
+                try:
+                    how = _check_device(t, a)  # mismatch -> refuse BEFORE the chip is touched
+                except RuntimeError:
+                    t.release = True  # nothing was touched: let the image that was running run again
+                    raise
+                print(f"[flash] target {t.name} (Device Id 0x{t.devid:04X}, Vdd {t.vdd} mV; {how})", flush=True)
                 if a.backup_before:
                     print(f"[flash] backup {t.backup(a.backup_before)} B -> {a.backup_before}", flush=True)
                 t.program(h, full=not a.fast, log=lambda s: print(f"[flash] {s}", flush=True))
@@ -185,24 +216,19 @@ def reset_main(argv):
     if not a.serial:
         ap.error("--serial is required")
     if a.dry_run:
-        print(f"[reset] dry run: would reset {a.serial}" + (f" (checking device {a.device})" if a.device else ""))
+        print(f"[reset] dry run: would reset {a.serial}")
         return 0
     from . import ops
 
     def body():
+        # A reset is an MCLR pulse: it needs no ICSP entry and no device. The old exe needed a device
+        # token only because the Java IPECMDBoost it drove did, so --device is accepted and not checked
+        # (a DIM swap must not fail a reset that cannot go wrong).
+        if a.device:
+            print(f"[reset] --device {a.device} is not checked: a reset needs no device", flush=True)
         with ops.open_tool(a.serial) as pk:
-            if a.device:
-                # Checking the device needs the Device ID, i.e. an ICSP entry (which resets and, on
-                # leaving, releases the target): the same reset, plus the check the old exe made.
-                t = ops.Target(pk, release=True)
-                with t:
-                    _check_device(t, a)
-                if t.leave_error:
-                    print(f"[reset] {t.leave_error}", flush=True)
-                    return LEAVE_FAILED
-            else:
-                pk.fw_info()
-                ops.pulse_reset(pk)
+            pk.fw_info()
+            ops.pulse_reset(pk)
         return 0
 
     return _run("reset", a, body)
@@ -265,12 +291,37 @@ def _quiet(body, a):
     return rc
 
 
+class _Tolerant:
+    """stdout/stderr that never raise. A closed pipe (`| Select-Object -First 2`, a dead parent) makes
+    print() fail with OSError; in the middle of a flash that would abort the run between the erase and
+    the write and leave the chip blank. Progress output is best effort, the operation is not."""
+
+    def __init__(self, stream):
+        self._s = stream
+
+    def write(self, text):
+        try:
+            return self._s.write(text)
+        except (OSError, ValueError):
+            return len(text)
+
+    def flush(self):
+        try:
+            self._s.flush()
+        except (OSError, ValueError):
+            pass
+
+    def __getattr__(self, name):
+        return getattr(self._s, name)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     tools = {"flash": flash_main, "reset": reset_main, "udid": udid_main}
     if not argv or argv[0] not in tools:
         print("usage: pkob4_cli.py {flash|reset|udid} [options]   (see --help of each)", file=sys.stderr)
         return USAGE_ERR
+    sys.stdout, sys.stderr = _Tolerant(sys.stdout), _Tolerant(sys.stderr)
     _deps()
     try:
         return tools[argv[0]](argv[1:])

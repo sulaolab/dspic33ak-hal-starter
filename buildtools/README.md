@@ -183,7 +183,7 @@ Run these from the repository root:
 # Reset only
 .\buildtools\flashauto.ps1 -Reset
 
-# Clean Boost Java state before the reset step
+# Kept for compatibility: a no-op (the Python PKOB4 tool uses no Java)
 .\buildtools\flashauto.ps1 -CleanJava
 
 # List connected PKOB4 serial numbers
@@ -192,6 +192,10 @@ Run these from the repository root:
 # Select a board explicitly
 .\buildtools\flashauto.ps1 -Serial 020085204RYN000318
 ```
+
+`-Device` defaults to empty (auto-detect from the chip's Device ID); giving it makes it a
+guard for the flash step. The reset step needs no device and gets `--device` only with an
+explicit `-ResetDevice`.
 
 ## Flash/Reset Tool Lookup
 
