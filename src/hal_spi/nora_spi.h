@@ -76,15 +76,34 @@ typedef enum
     NORA_SPI_RESULT_UNSUPPORTED,
     NORA_SPI_RESULT_BUSY,
     NORA_SPI_RESULT_TIMEOUT,
-    NORA_SPI_RESULT_OVERFLOW
+    NORA_SPI_RESULT_OVERFLOW,
+    NORA_SPI_RESULT_RECOVERY_REQUIRED
 } nora_spi_result_t;
+
+/* The board prepares the selected input clock; this HAL selects it in SPIn.
+ * NORA_SPI_CLOCK_DEFAULT selects the backend's validated Host source, so a
+ * portable caller names no device-specific source. Pass the frequency of that
+ * source in peripheralClockHz:
+ *   dsPIC33AK: GENERATOR (CLKGEN9). DS80001162E erratum 27 makes PERIPHERAL
+ *              unreliable on A1/A2, so PERIPHERAL is rejected.
+ *   dsPIC33CK: PERIPHERAL (Fp=Fosc/2, MCLKEN=0). GENERATOR would select
+ *              REFCLKO, not CLKGEN9, so GENERATOR is rejected.
+ * An unsupported source returns NORA_SPI_RESULT_UNSUPPORTED. Zero-initialized
+ * configs select GENERATOR; that value is unchanged for existing callers. */
+typedef enum
+{
+    NORA_SPI_CLOCK_GENERATOR = 0,
+    NORA_SPI_CLOCK_PERIPHERAL = 1,
+    NORA_SPI_CLOCK_DEFAULT = 2
+} nora_spi_clock_source_t;
 
 typedef struct
 {
     nora_spi_instance_t instance;          /* which SPI module to drive          */
-    uint32_t           peripheralClockHz; /* SPI peripheral input clock (Hz)    */
-    uint32_t           targetSckHz;       /* desired SCK frequency (Hz)         */
+    uint32_t           peripheralClockHz; /* selected input clock (Hz)          */
+    uint32_t           targetSckHz;       /* maximum SCK frequency (Hz)         */
     nora_spi_mode_t     mode;              /* SPI mode 0..3                      */
+    nora_spi_clock_source_t clockSource;
 } nora_spi_config_t;
 
 typedef struct
@@ -96,6 +115,8 @@ typedef struct
     volatile bool          busy;          /* a blocking transfer is in progress */
     volatile bool          overflow;      /* an RX overflow was detected+cleared */
     nora_spi_result_t lastResult;    /* result of the most recent operation */
+    bool recoveryRequired;          /* transfer refused until recover() */
+    nora_spi_config_t config;        /* configuration retained for recovery */
 } nora_spi_handle_t;
 
 /*
@@ -109,6 +130,7 @@ typedef struct
     bool                   overflow;
     nora_spi_result_t lastResult;
     uint32_t               actualSckHz;
+    bool                   recoveryRequired;
 } nora_spi_status_t;
 
 /*
@@ -116,8 +138,12 @@ typedef struct
  * ------------
  * Configure the selected SPI instance as a blocking 8-bit master and enable it.
  * Does NOT touch PPS/GPIO (board-specific) or CS/WP/RST (device-specific).
+ * Zero-initialize a handle before its first use. When reinitializing an active
+ * handle, config validation happens before any handle or hardware state change:
+ * a rejected config preserves the existing binding (lastResult reports why).
+ * A successful rebind to another instance disables the previously bound module.
  *
- * Returns false (and leaves handle->initialized == false) on:
+ * Returns false on:
  *   - NULL handle/config
  *   - instance out of range / not present on this device
  *   - mode out of range (not NORA_SPI_MODE_0..3)
@@ -125,10 +151,17 @@ typedef struct
  */
 bool nora_spi_init(nora_spi_handle_t *handle, const nora_spi_config_t *config);
 
+/* After TIMEOUT/OVERFLOW the backend disables the module and latches recovery.
+ * Deassert device CS before calling this. Reinitializes only this SPI module,
+ * preserving clock source/rate/mode; does not touch clock tree, PPS or GPIO.
+ * clear_error() clears diagnostics only and cannot clear the recovery latch. */
+nora_spi_result_t nora_spi_recover(nora_spi_handle_t *handle);
+
 /*
  * nora_spi_deinit
  * --------------
  * Disable the SPI instance (clears the module ON bit). Leaves PPS/GPIO intact.
+ * Clears the recovery latch along with the other runtime state.
  */
 void nora_spi_deinit(nora_spi_handle_t *handle);
 
@@ -203,7 +236,10 @@ void nora_spi_wait_done(nora_spi_handle_t *handle);
 
 /*
  * timeoutCount semantics (all _ex APIs): the value is a bounded count of status
- * polling iterations. timeoutCount == 0 means wait forever (no timeout).
+ * polling iterations PER status wait (TX-ready, RX-ready, final drain), renewed
+ * for each byte; it is neither elapsed time nor a whole-buffer deadline.
+ * timeoutCount == 0 means wait forever (no timeout). TIMEOUT/OVERFLOW stop the
+ * module; subsequent transfers return RECOVERY_REQUIRED until recover().
  */
 
 /* Full-duplex single byte. rx may be NULL to discard the received byte. */

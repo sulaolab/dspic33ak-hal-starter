@@ -231,6 +231,9 @@ static bool nora_dma_hw_irq_is_enabled(nora_dma_channel_t ch)
  * that: IPCx still has exactly one writer, task level. */
 void nora_dma_irq_set_priority(nora_dma_channel_t ch, uint8_t prio)
 {
+    if (prio > 7u) {
+        return;     /* IPC field is 3 bits; refuse rather than truncate. */
+    }
     switch (ch) {
     case 0: _DMA0IP = prio; break;
     case 1: _DMA1IP = prio; break;

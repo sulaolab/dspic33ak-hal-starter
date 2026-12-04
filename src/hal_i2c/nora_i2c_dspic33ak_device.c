@@ -11,6 +11,31 @@
  * pointer table returned from nora_i2c_get_device().
  */
 
+/* Use the host input-delay compensation register when the selected device
+ * header exposes it. Keeping the pointer optional lets this common mapping
+ * compile against supported headers that omit I2CxHDLYC; those targets retain
+ * the device reset timing. */
+#if defined(I2C1HDLYC)
+#define NORA_I2C1_HDLYC_PTR (&I2C1HDLYC)
+#else
+#define NORA_I2C1_HDLYC_PTR 0
+#endif
+#if defined(I2C2HDLYC)
+#define NORA_I2C2_HDLYC_PTR (&I2C2HDLYC)
+#else
+#define NORA_I2C2_HDLYC_PTR 0
+#endif
+#if defined(I2C3HDLYC)
+#define NORA_I2C3_HDLYC_PTR (&I2C3HDLYC)
+#else
+#define NORA_I2C3_HDLYC_PTR 0
+#endif
+#if defined(I2C4HDLYC)
+#define NORA_I2C4_HDLYC_PTR (&I2C4HDLYC)
+#else
+#define NORA_I2C4_HDLYC_PTR 0
+#endif
+
 static const nora_i2c_device_t g_i2c_devices[NORA_I2C_INST_COUNT] = {
 #if defined(I2C1CON1)
     [NORA_I2C_INST_1] = {
@@ -23,6 +48,7 @@ static const nora_i2c_device_t g_i2c_devices[NORA_I2C_INST_COUNT] = {
             .BITO = &I2C1BITO,
             .LBRG = &I2C1LBRG,
             .HBRG = &I2C1HBRG,
+            .HDLYC = NORA_I2C1_HDLYC_PTR,
             .TRN = &I2C1TRN,
             .RCV = &I2C1RCV,
             .ADD = &I2C1ADD,
@@ -45,6 +71,7 @@ static const nora_i2c_device_t g_i2c_devices[NORA_I2C_INST_COUNT] = {
             .BITO = &I2C2BITO,
             .LBRG = &I2C2LBRG,
             .HBRG = &I2C2HBRG,
+            .HDLYC = NORA_I2C2_HDLYC_PTR,
             .TRN = &I2C2TRN,
             .RCV = &I2C2RCV,
             .ADD = &I2C2ADD,
@@ -67,6 +94,7 @@ static const nora_i2c_device_t g_i2c_devices[NORA_I2C_INST_COUNT] = {
             .BITO = &I2C3BITO,
             .LBRG = &I2C3LBRG,
             .HBRG = &I2C3HBRG,
+            .HDLYC = NORA_I2C3_HDLYC_PTR,
             .TRN = &I2C3TRN,
             .RCV = &I2C3RCV,
             .ADD = &I2C3ADD,
@@ -89,6 +117,7 @@ static const nora_i2c_device_t g_i2c_devices[NORA_I2C_INST_COUNT] = {
             .BITO = &I2C4BITO,
             .LBRG = &I2C4LBRG,
             .HBRG = &I2C4HBRG,
+            .HDLYC = NORA_I2C4_HDLYC_PTR,
             .TRN = &I2C4TRN,
             .RCV = &I2C4RCV,
         },
@@ -97,6 +126,11 @@ static const nora_i2c_device_t g_i2c_devices[NORA_I2C_INST_COUNT] = {
     [NORA_I2C_INST_4] = { .present = false },
 #endif
 };
+
+#undef NORA_I2C1_HDLYC_PTR
+#undef NORA_I2C2_HDLYC_PTR
+#undef NORA_I2C3_HDLYC_PTR
+#undef NORA_I2C4_HDLYC_PTR
 
 const nora_i2c_device_t *nora_i2c_get_device(
     nora_i2c_instance_t inst)

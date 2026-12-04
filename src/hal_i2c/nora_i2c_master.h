@@ -27,17 +27,22 @@ extern "C" {
 
 /*
  * bus_hz is a REQUEST, not a guarantee. It is converted to the LBRG/HBRG
- * reload pair (equal halves, 50 % duty), so the achievable rates are quantized
- * to Fcy / (2 * (BRG + 1)) and the nearest divider is used -- a request the
+ * reload pair (equal halves, 50 % duty) and host-input compensation using
+ * dsPIC33AK host-mode BRG and input-delay equations. The clock argument is the I2C
+ * module's actual peripheral input clock, not the CPU instruction clock
+ * merely because the two may happen to have the same frequency. A request the
  * divider cannot express lands on a neighbouring rate rather than being
- * refused, and init() still answers NORA_I2C_OK. Only fcy_hz == 0 and
- * bus_hz == 0 are rejected.
+ * refused, and init() still answers NORA_I2C_OK. brg_adjust_counts is the
+ * non-negative, measured system correction permitted by the Equation 22-1
+ * note; zero selects the unadjusted design-guideline value. Only
+ * peripheral_clock_hz == 0 and bus_hz == 0 are rejected.
  *
  * If a target rate matters, measure SCL with a scope.
  */
 typedef struct {
-    uint32_t fcy_hz;
+    uint32_t peripheral_clock_hz;
     uint32_t bus_hz;
+    uint32_t brg_adjust_counts;
     uint32_t timeout_ms;
 
     /*
@@ -52,6 +57,40 @@ typedef struct {
     nora_i2c_get_ms_fn get_ms;
     uint32_t pending_timeout_ms;
 } nora_i2c_config_t;
+
+/* Generic pre-initialization bus recovery. The HAL owns the I2C protocol
+ * sequence; the board layer supplies open-drain GPIO operations and timing.
+ * This keeps RP numbers and device/package knowledge out of the I2C HAL. */
+typedef enum {
+    NORA_I2C_BUS_CLEAR_LINE_SCL = 0,
+    NORA_I2C_BUS_CLEAR_LINE_SDA
+} nora_i2c_bus_clear_line_t;
+
+typedef bool (*nora_i2c_bus_clear_drive_fn)(
+    void *context,
+    nora_i2c_bus_clear_line_t line,
+    bool drive_low);
+typedef int (*nora_i2c_bus_clear_read_fn)(
+    void *context,
+    nora_i2c_bus_clear_line_t line);
+typedef void (*nora_i2c_bus_clear_delay_fn)(
+    void *context,
+    uint32_t delay_us);
+
+typedef struct {
+    void *context;
+    nora_i2c_bus_clear_drive_fn drive;
+    nora_i2c_bus_clear_read_fn read;
+    nora_i2c_bus_clear_delay_fn delay;
+    uint32_t half_period_us;
+} nora_i2c_bus_clear_io_t;
+
+/* Release both lines first. If SDA is Low while SCL is High, send all nine
+ * recovery clocks and then generate STOP. A transient High SDA data bit does
+ * not terminate the sequence. read() returns 0/1 or a negative error. */
+nora_i2c_status_t nora_i2c_bus_clear(
+    const nora_i2c_bus_clear_io_t *io,
+    unsigned *pulse_count);
 
 /* Normal blocking API -----------------------------------------------------
  *
@@ -87,7 +126,7 @@ nora_i2c_status_t nora_i2c_init(
  */
 nora_i2c_status_t nora_i2c_set_bus_speed(
     nora_i2c_instance_t inst,
-    uint32_t fcy_hz,
+    uint32_t peripheral_clock_hz,
     uint32_t bus_hz);
 
 nora_i2c_status_t nora_i2c_write(

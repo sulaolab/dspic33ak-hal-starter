@@ -1,4 +1,5 @@
 #include "nora_i2c.h"
+#include "nora_i2c_master.h"
 #include "nora_i2c_dspic33ak_device.h"
 #include "nora_i2c_dspic33ak_reg.h"
 #include "nora_i2c_dspic33ak_internal.h"
@@ -73,26 +74,172 @@ nora_i2c_status_t nora_i2c_get_regs(
 /* --------------------------------------------------------------------------
  * Calculate BRG value
  * -------------------------------------------------------------------------- */
-uint32_t nora_i2c_calc_brg(uint32_t fcy_hz, uint32_t bus_hz)
+uint32_t nora_i2c_calc_brg(uint32_t peripheral_clock_hz, uint32_t bus_hz)
 {
-    uint64_t div;
+    uint64_t half_period_counts;
+    uint64_t delay_counts;
+    uint64_t brg;
 
-    if (bus_hz == 0u) {
+    if (peripheral_clock_hz == 0u || bus_hz == 0u) {
         return 0u;
     }
 
     /*
-     * Round to the nearest divider while using 64-bit arithmetic to avoid
-     * uint32_t overflow in fcy_hz + bus_hz on future faster devices.
+     * dsPIC33AK host-mode BRG equation (for example DS70005591D 22-1):
+     *   BRG = Fperipheral / (2 * Fscl) - 200 ns * Fperipheral - 3
+     *
+     * Round both terms to the nearest peripheral-clock count. At 100 MHz this
+     * gives the data-sheet table value 102 for 400 kHz; the old Fcy/(2*Fscl)-1
+     * approximation produced 124 and a measured SCL near 350 kHz on AK512.
+     * 64-bit arithmetic also avoids overflow on future faster devices.
      */
-    div = ((uint64_t)fcy_hz + (uint64_t)bus_hz) /
-          (2ull * (uint64_t)bus_hz);
+    half_period_counts = ((uint64_t)peripheral_clock_hz + (uint64_t)bus_hz) /
+                         (2ull * (uint64_t)bus_hz);
+    delay_counts = ((uint64_t)peripheral_clock_hz + 2500000ull) / 5000000ull;
 
-    if (div == 0ull) {
+    if (half_period_counts <= delay_counts + 3ull) {
+        return 4u; /* Register values below four are unsupported. */
+    }
+
+    brg = half_period_counts - delay_counts - 3ull;
+    if (brg < 4ull) {
+        brg = 4ull;
+    } else if (brg > 0xFFFFFFull) {
+        brg = 0xFFFFFFull; /* I2CxLBRG/HBRG are 24-bit registers. */
+    }
+    return (uint32_t)brg;
+}
+
+uint32_t nora_i2c_apply_brg_adjust(
+    uint32_t brg,
+    uint32_t brg_adjust_counts)
+{
+    if (brg >= 0xFFFFFFu || brg_adjust_counts >= (0xFFFFFFu - brg)) {
+        return 0xFFFFFFu;
+    }
+    return brg + brg_adjust_counts;
+}
+
+/* --------------------------------------------------------------------------
+ * Calculate host input delay compensation
+ * -------------------------------------------------------------------------- */
+uint32_t nora_i2c_calc_hdlyc(
+    uint32_t peripheral_clock_hz,
+    uint32_t bus_hz,
+    uint32_t brg)
+{
+    uint64_t half_period_counts;
+    uint64_t hdlyc;
+
+    if (peripheral_clock_hz == 0u || bus_hz == 0u) {
         return 0u;
     }
 
-    return (uint32_t)(div - 1ull);
+    /*
+     * dsPIC33AK host input-delay equation (for example DS70005591D 22-2):
+     *   HIDLYC = Fperipheral / (2 * Fscl) - BRG + 2
+     *
+     * The reset value is 18 counts, specified for a 50 MHz peripheral clock.
+     * Leaving it unchanged at 100 MHz shortened the observed AK512 SCL period:
+     * BRG 102 measured 416.884 kHz. Equation 22-2 gives 25 counts for the
+     * 100 MHz / 400 kHz / BRG 102 operating point. Round the requested half
+     * period upward so integer quantization cannot request a faster SCL.
+     */
+    half_period_counts = ((uint64_t)peripheral_clock_hz +
+                          (2ull * (uint64_t)bus_hz) - 1ull) /
+                         (2ull * (uint64_t)bus_hz);
+    hdlyc = (half_period_counts > (uint64_t)brg) ?
+            (half_period_counts - (uint64_t)brg + 2ull) : 2ull;
+
+    if (hdlyc > NORA_I2C_HDLYC_VALUE_MASK) {
+        hdlyc = NORA_I2C_HDLYC_VALUE_MASK;
+    }
+    return (uint32_t)hdlyc;
+}
+
+/* --------------------------------------------------------------------------
+ * Generic board-adapted bus clear
+ * -------------------------------------------------------------------------- */
+nora_i2c_status_t nora_i2c_bus_clear(
+    const nora_i2c_bus_clear_io_t *io,
+    unsigned *pulse_count)
+{
+    unsigned pulses = 0u;
+    int scl;
+    int sda;
+
+    if (pulse_count != 0) {
+        *pulse_count = 0u;
+    }
+    if (io == 0 || io->drive == 0 || io->read == 0 || io->delay == 0 ||
+        io->half_period_us == 0u) {
+        return NORA_I2C_ERR_INVALID_ARG;
+    }
+
+    if (!io->drive(io->context, NORA_I2C_BUS_CLEAR_LINE_SCL, false) ||
+        !io->drive(io->context, NORA_I2C_BUS_CLEAR_LINE_SDA, false)) {
+        return NORA_I2C_ERR_BUS;
+    }
+    io->delay(io->context, io->half_period_us);
+
+    scl = io->read(io->context, NORA_I2C_BUS_CLEAR_LINE_SCL);
+    sda = io->read(io->context, NORA_I2C_BUS_CLEAR_LINE_SDA);
+    if (scl < 0 || sda < 0 || scl == 0) {
+        return NORA_I2C_ERR_BUS;
+    }
+    if (sda != 0) {
+        return NORA_I2C_OK;
+    }
+
+    /* UM10204 bus clear sends nine clocks when SDA starts Low. Do not stop at
+     * the first sampled High: a client stalled in a read may legitimately put
+     * a High data bit between Low bits. */
+    for (pulses = 0u; pulses < 9u; ++pulses) {
+        if (!io->drive(io->context, NORA_I2C_BUS_CLEAR_LINE_SCL, true)) {
+            goto bus_error;
+        }
+        io->delay(io->context, io->half_period_us);
+        if (!io->drive(io->context, NORA_I2C_BUS_CLEAR_LINE_SCL, false)) {
+            goto bus_error;
+        }
+        io->delay(io->context, io->half_period_us);
+        if (io->read(io->context, NORA_I2C_BUS_CLEAR_LINE_SCL) != 1) {
+            goto bus_error;
+        }
+    }
+
+    /* STOP: SDA Low, release SCL, then release SDA. */
+    if (!io->drive(io->context, NORA_I2C_BUS_CLEAR_LINE_SCL, true) ||
+        !io->drive(io->context, NORA_I2C_BUS_CLEAR_LINE_SDA, true)) {
+        goto bus_error;
+    }
+    io->delay(io->context, io->half_period_us);
+    if (!io->drive(io->context, NORA_I2C_BUS_CLEAR_LINE_SCL, false)) {
+        goto bus_error;
+    }
+    io->delay(io->context, io->half_period_us);
+    if (io->read(io->context, NORA_I2C_BUS_CLEAR_LINE_SCL) != 1 ||
+        !io->drive(io->context, NORA_I2C_BUS_CLEAR_LINE_SDA, false)) {
+        goto bus_error;
+    }
+    io->delay(io->context, io->half_period_us);
+
+    if (pulse_count != 0) {
+        *pulse_count = pulses;
+    }
+    if (io->read(io->context, NORA_I2C_BUS_CLEAR_LINE_SCL) != 1 ||
+        io->read(io->context, NORA_I2C_BUS_CLEAR_LINE_SDA) != 1) {
+        return NORA_I2C_ERR_BUS;
+    }
+    return NORA_I2C_OK;
+
+bus_error:
+    (void)io->drive(io->context, NORA_I2C_BUS_CLEAR_LINE_SCL, false);
+    (void)io->drive(io->context, NORA_I2C_BUS_CLEAR_LINE_SDA, false);
+    if (pulse_count != 0) {
+        *pulse_count = pulses;
+    }
+    return NORA_I2C_ERR_BUS;
 }
 
 /* --------------------------------------------------------------------------

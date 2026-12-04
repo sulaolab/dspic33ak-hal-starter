@@ -14,6 +14,7 @@ typedef enum {
 
 static uint32_t g_timeout_ms[NORA_I2C_INST_SUPPORTED_COUNT];
 static nora_i2c_get_ms_fn g_get_ms[NORA_I2C_INST_SUPPORTED_COUNT];
+static uint32_t g_brg_adjust_counts[NORA_I2C_INST_SUPPORTED_COUNT];
 static bool g_initialized[NORA_I2C_INST_SUPPORTED_COUNT];
 static nora_i2c_pending_state_t g_pending_state[NORA_I2C_INST_SUPPORTED_COUNT];
 static uint32_t g_pending_start_ms[NORA_I2C_INST_SUPPORTED_COUNT];
@@ -105,12 +106,13 @@ nora_i2c_status_t nora_i2c_init(
     const nora_i2c_regs_t *r;
     nora_i2c_status_t st;
     uint32_t brg;
+    uint32_t hdlyc;
 
     if (!nora_i2c_inst_is_valid(inst)) {
         return NORA_I2C_ERR_INVALID_ARG;
     }
 
-    if (config == 0 || config->fcy_hz == 0u || config->bus_hz == 0u) {
+    if (config == 0 || config->peripheral_clock_hz == 0u || config->bus_hz == 0u) {
         return NORA_I2C_ERR_INVALID_ARG;
     }
 
@@ -142,14 +144,24 @@ nora_i2c_status_t nora_i2c_init(
                                    NORA_I2C_BITO_BITOTMR_MASK,
                                    76u);
 
-    brg = nora_i2c_calc_brg(config->fcy_hz, config->bus_hz);
+    brg = nora_i2c_apply_brg_adjust(
+        nora_i2c_calc_brg(config->peripheral_clock_hz, config->bus_hz),
+        config->brg_adjust_counts);
+    hdlyc = nora_i2c_calc_hdlyc(
+        config->peripheral_clock_hz, config->bus_hz, brg);
 
-    /* LBRG and HBRG are equal for a simple 50% duty-cycle SCL setup. */
+    /* LBRG and HBRG are equal for a simple 50% duty-cycle SCL setup. On MP
+     * devices HDLYC must track that pair; its reset value is specified only
+     * for 50 MHz. MC devices do not implement I2CxHDLYC. */
     *r->LBRG = brg;
     *r->HBRG = brg;
+    if (r->HDLYC != 0) {
+        *r->HDLYC = NORA_I2C_HDLYC_HIDLYCEN | hdlyc;
+    }
 
     g_timeout_ms[inst] = config->timeout_ms;
     g_get_ms[inst] = config->get_ms;
+    g_brg_adjust_counts[inst] = config->brg_adjust_counts;
     g_pending_timeout_ms[inst] = config->pending_timeout_ms;
     pending_clear(inst);
     g_initialized[inst] = true;
@@ -209,6 +221,7 @@ nora_i2c_status_t nora_i2c_deinit(
 
     g_timeout_ms[inst] = 0u;
     g_get_ms[inst] = 0;
+    g_brg_adjust_counts[inst] = 0u;
     g_pending_timeout_ms[inst] = 0u;
     pending_clear(inst);
     g_initialized[inst] = false;
@@ -222,19 +235,20 @@ nora_i2c_status_t nora_i2c_deinit(
  * -------------------------------------------------------------------------- */
 nora_i2c_status_t nora_i2c_set_bus_speed(
     nora_i2c_instance_t inst,
-    uint32_t fcy_hz,
+    uint32_t peripheral_clock_hz,
     uint32_t bus_hz)
 {
     const nora_i2c_regs_t *r;
     nora_i2c_status_t st;
     uint32_t brg;
+    uint32_t hdlyc;
     bool was_on;
 
     if (!nora_i2c_inst_is_valid(inst)) {
         return NORA_I2C_ERR_INVALID_ARG;
     }
 
-    if (fcy_hz == 0u || bus_hz == 0u) {
+    if (peripheral_clock_hz == 0u || bus_hz == 0u) {
         return NORA_I2C_ERR_INVALID_ARG;
     }
 
@@ -269,7 +283,10 @@ nora_i2c_status_t nora_i2c_set_bus_speed(
         return NORA_I2C_ERR_BUSY;
     }
 
-    brg = nora_i2c_calc_brg(fcy_hz, bus_hz);
+    brg = nora_i2c_apply_brg_adjust(
+        nora_i2c_calc_brg(peripheral_clock_hz, bus_hz),
+        g_brg_adjust_counts[inst]);
+    hdlyc = nora_i2c_calc_hdlyc(peripheral_clock_hz, bus_hz, brg);
 
     /*
      * Safe-side update: turn the peripheral off while LBRG/HBRG change, then
@@ -282,6 +299,9 @@ nora_i2c_status_t nora_i2c_set_bus_speed(
 
     *r->LBRG = brg;
     *r->HBRG = brg;
+    if (r->HDLYC != 0) {
+        *r->HDLYC = NORA_I2C_HDLYC_HIDLYCEN | hdlyc;
+    }
 
     if (was_on) {
         nora_i2c_reg_set(r->CON1, NORA_I2C_CON1_ON);
@@ -515,8 +535,13 @@ bool nora_i2c_ll_start_done(nora_i2c_instance_t inst)
         return false;
     }
 
-    return nora_i2c_reg_is_set(r->STAT2, NORA_I2C_STAT2_STARTE) ||
-           nora_i2c_reg_is_set(r->STAT1, NORA_I2C_STAT1_S);
+    /* START detection precedes completion of the host START sequence. Writing
+     * TRN while SEN is still set produces IWCOL (DS70005663A 23.5.2.1.1).
+     * This is observable at 100 kHz; require the request to retire as well.
+     */
+    return !nora_i2c_reg_is_set(r->CON1, NORA_I2C_CON1_SEN) &&
+           (nora_i2c_reg_is_set(r->STAT2, NORA_I2C_STAT2_STARTE) ||
+            nora_i2c_reg_is_set(r->STAT1, NORA_I2C_STAT1_S));
 }
 
 /* --------------------------------------------------------------------------

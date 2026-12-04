@@ -135,6 +135,12 @@ struct nora_spi_i2s_tdm_inst_s {
     void                            *block_user;   // opaque user pointer for block_cb
     nora_spi_i2s_tdm_diag_t     diag;         // this instance's counters + ISR load monitor
     volatile bool                    running;      // this instance started (inst_start..inst_stop)
+    // RX block hand-off (inst_rx_take_seq / inst_rx_block_held): rx_take_seq counts the RX block events this
+    // instance's ISR has taken and is incremented BEFORE the ISR clears DMAxSTAT HALF/DONE, so a context the ISR
+    // cannot preempt sees a block event either still pending in DMAxSTAT or taken here -- never neither.
+    // rx_ret_seq = rx_take_seq on every ISR exit (after the block callback returns, or on an early return).
+    volatile uint16_t                rx_take_seq;
+    volatile uint16_t                rx_ret_seq;
 };
 typedef struct nora_spi_i2s_tdm_inst_s tdm_spi_leg_t;
 
@@ -198,7 +204,7 @@ static inline void tdm_set_error( nora_spi_i2s_tdm_error_t err );
 // RX-DMA IE bracket, config-envelope validation, and the per-instance RX-block ISR
 // body. Definitions live in the Local Function section; forward-declared here so the
 // global readers (get_load/get_status) and the ISR wrappers above their definitions
-// resolve them. tdm_rx_ie_*/tdm_rx_block are static inline (folded in the hot path).
+// resolve them. tdm_rx_guard_*/tdm_rx_block are static inline (folded in the hot path).
 //
 // always_inline on tdm_rx_block is load-bearing, not decoration. `static inline` is only
 // a request: this function sits just under XC-DSC's inline-cost threshold, and the nora_
@@ -212,8 +218,13 @@ static inline void tdm_set_error( nora_spi_i2s_tdm_error_t err );
 // the body per vector; that is the price of the folding, and it is worth paying here.
 // tools/asrc/hotpath_invariance.py is what catches a regression of this shape -- run it
 // against a main-side baseline, not against a checked-in one.
-static inline bool tdm_rx_ie_disable( uint8_t rx_dma_ch );
-static inline void tdm_rx_ie_restore( uint8_t rx_dma_ch, bool was_enabled );
+typedef struct
+{
+    unsigned int isr_state;
+    bool         ie_was;
+} tdm_rx_guard_t;
+static inline tdm_rx_guard_t tdm_rx_guard_enter( uint8_t rx_dma_ch );
+static inline void           tdm_rx_guard_exit( uint8_t rx_dma_ch, tdm_rx_guard_t g );
 static bool        tdm_config_is_supported( const tdm_spi_leg_t* leg, const nora_spi_i2s_tdm_config_t* cfg );
 static inline __attribute__((always_inline)) void tdm_rx_block(
     tdm_spi_leg_t* inst, uint8_t rx_ch, uint8_t tx_ch, uint32_t half_pos );
@@ -675,7 +686,8 @@ nora_spi_i2s_tdm_inst_t* nora_spi_i2s_tdm_spi3( void )
 
 nora_spi_i2s_tdm_inst_t* nora_spi_i2s_tdm_spi4( void )
 {
-#if NORA_SPI_I2S_TDM_DSPIC33AK_DEVICE == NORA_SPI_I2S_TDM_DSPIC33AK_DEV_AK512
+#if (NORA_SPI_I2S_TDM_DSPIC33AK_DEVICE == NORA_SPI_I2S_TDM_DSPIC33AK_DEV_AK512) || \
+    (NORA_SPI_I2S_TDM_DSPIC33AK_DEVICE == NORA_SPI_I2S_TDM_DSPIC33AK_DEV_AK1024)
     return tdm_find_physical_spi( TDM_SPI4 );
 #else
     return NULL;
@@ -889,7 +901,7 @@ bool nora_spi_i2s_tdm_set_block_callback( nora_spi_i2s_tdm_inst_t* inst,
                                                nora_spi_i2s_tdm_block_cb_t cb,
                                                void* user )
 {
-    bool     rxie_bak;
+    tdm_rx_guard_t rxie_bak;
 
     if( inst == NULL )
     {
@@ -904,12 +916,12 @@ bool nora_spi_i2s_tdm_set_block_callback( nora_spi_i2s_tdm_inst_t* inst,
         return false;
     }
 
-    rxie_bak = tdm_rx_ie_disable( inst->rx_dma_ch );
+    rxie_bak = tdm_rx_guard_enter( inst->rx_dma_ch );
 
     inst->block_cb   = cb;
     inst->block_user = user;
 
-    tdm_rx_ie_restore( inst->rx_dma_ch, rxie_bak );
+    tdm_rx_guard_exit( inst->rx_dma_ch, rxie_bak );
     tdm_set_error( NORA_SPI_I2S_TDM_ERR_NONE );
     return true;
 }
@@ -1920,7 +1932,7 @@ bool nora_spi_i2s_tdm_inst_get_load( nora_spi_i2s_tdm_inst_t* inst,
                                           nora_spi_i2s_tdm_load_t* monitor,
                                           bool clear_peak )
 {
-    bool     rxie_bak;
+    tdm_rx_guard_t rxie_bak;
     bool     valid;
 
     if( ( inst == NULL ) || ( monitor == NULL ) )
@@ -1928,12 +1940,18 @@ bool nora_spi_i2s_tdm_inst_get_load( nora_spi_i2s_tdm_inst_t* inst,
         return false;
     }
 
-    // The diag counters are updated in this instance's RX-block ISR; mask its IE so
+    // The diag counters are updated in this instance's RX-block ISR; guard it (tdm_rx_guard_enter) so
     // the snapshot + clear are consistent against the 16-bit core's non-atomic 32-bit
     // reads. The diag module itself does no masking.
-    rxie_bak = tdm_rx_ie_disable( inst->rx_dma_ch );
-    valid    = nora_spi_i2s_tdm_diag_get_load( &inst->diag, monitor, clear_peak );
-    tdm_rx_ie_restore( inst->rx_dma_ch, rxie_bak );
+    //
+    // COUNTS ONLY inside the mask. Masking this IE holds off the audio block ISR's ENTRY, and the
+    // tick->us conversion is three 64-bit divisions on values already copied into the caller's own
+    // struct -- there is nothing there to keep consistent. Scale after the restore.
+    rxie_bak = tdm_rx_guard_enter( inst->rx_dma_ch );
+    valid    = nora_spi_i2s_tdm_diag_get_load_counts( &inst->diag, monitor, clear_peak );
+    tdm_rx_guard_exit( inst->rx_dma_ch, rxie_bak );
+
+    nora_spi_i2s_tdm_diag_load_scale( monitor );
 
     return valid;
 }
@@ -1949,7 +1967,7 @@ bool nora_spi_i2s_tdm_inst_get_status( nora_spi_i2s_tdm_inst_t* inst,
                                             nora_spi_i2s_tdm_status_t* status,
                                             bool clear_peak )
 {
-    bool     rxie_bak;
+    tdm_rx_guard_t rxie_bak;
 
     if( ( inst == NULL ) || ( status == NULL ) )
     {
@@ -1960,7 +1978,7 @@ bool nora_spi_i2s_tdm_inst_get_status( nora_spi_i2s_tdm_inst_t* inst,
     status->running = inst->running;                       // this instance's running state
 
     // 32-bit reads on a 16-bit core are not atomic vs this instance's RX-block ISR; mask briefly.
-    rxie_bak = tdm_rx_ie_disable( inst->rx_dma_ch );
+    rxie_bak = tdm_rx_guard_enter( inst->rx_dma_ch );
     nora_spi_i2s_tdm_diag_read_counts( &inst->diag,
                                             &status->block_count,
                                             &status->block_deadline_miss_count );
@@ -1971,12 +1989,51 @@ bool nora_spi_i2s_tdm_inst_get_status( nora_spi_i2s_tdm_inst_t* inst,
     status->rx_dma_overrun_count      = inst->diag.rx_dma_overrun_count;
     status->rx_dma_other_irq_count    = inst->diag.rx_dma_other_irq_count;
     status->rx_dma_last_status        = inst->diag.rx_dma_last_status;
-    tdm_rx_ie_restore( inst->rx_dma_ch, rxie_bak );
+    tdm_rx_guard_exit( inst->rx_dma_ch, rxie_bak );
 
     // load monitor (does its own RX-IE guard; honours clear_peak)
     (void)nora_spi_i2s_tdm_inst_get_load( inst, &status->load, clear_peak );
 
     return true;
+}
+
+
+/*
+ * Drop ONE instance's framed-transport error history. Masks this instance's RX-block ISR for the
+ * writes, like every other public reader/writer of the diag block: the counters are 32-bit on a
+ * 16-bit core, so a plain store races the ISR that increments them.
+ */
+bool nora_spi_i2s_tdm_inst_clear_error_counts( nora_spi_i2s_tdm_inst_t* inst )
+{
+    tdm_rx_guard_t rxie_bak;
+
+    if( inst == NULL )
+    {
+        tdm_set_error( NORA_SPI_I2S_TDM_ERR_BAD_INSTANCE );
+        return false;
+    }
+
+    rxie_bak = tdm_rx_guard_enter( inst->rx_dma_ch );
+    nora_spi_i2s_tdm_diag_clear_errflags( &inst->diag );
+    tdm_rx_guard_exit( inst->rx_dma_ch, rxie_bak );
+
+    tdm_set_error( NORA_SPI_I2S_TDM_ERR_NONE );
+    return true;
+}
+
+
+/*
+ * Singleton form: the PRIMARY leg, same rule as the other singleton wrappers below.
+ */
+bool nora_spi_i2s_tdm_clear_error_counts( void )
+{
+    if( s_stream.primary_leg_index >= s_stream.leg_count )
+    {
+        tdm_set_error( NORA_SPI_I2S_TDM_ERR_BAD_INSTANCE );
+        return false;
+    }
+    return nora_spi_i2s_tdm_inst_clear_error_counts(
+        &s_stream.legs[s_stream.primary_leg_index] );
 }
 
 
@@ -2048,6 +2105,16 @@ uint8_t nora_spi_i2s_tdm_inst_irq_priority( const nora_spi_i2s_tdm_inst_t* inst 
         return 0u;
     }
     return nora_dma_irq_get_priority( inst->rx_dma_ch );
+}
+
+uint16_t nora_spi_i2s_tdm_inst_rx_take_seq( const nora_spi_i2s_tdm_inst_t* inst )
+{
+    return ( inst != NULL ) ? inst->rx_take_seq : 0u;
+}
+
+bool nora_spi_i2s_tdm_inst_rx_block_held( const nora_spi_i2s_tdm_inst_t* inst )
+{
+    return ( inst != NULL ) && ( inst->rx_take_seq != inst->rx_ret_seq );
 }
 
 bool nora_spi_i2s_tdm_get_status( nora_spi_i2s_tdm_status_t* status, bool clear_peak )
@@ -2613,21 +2680,54 @@ static bool tdm_config_is_supported( const tdm_spi_leg_t* leg, const nora_spi_i2
 
 
 /*
- * Read-and-clear / restore the CPU interrupt enable of an instance's RX DMA channel.
+ * Guard a non-atomic read or update against an instance's RX-block ISR.
  *
- * Used to bracket non-atomic updates against the instance's RX-block ISR. Channel-
- * generic (via the DMA HAL), so it follows whatever DMA channel an instance is mapped
- * to in conf.h -- no per-channel hardcode. Returns the prior IE state; restore re-arms
- * only if it was enabled (so masking before start() leaves the IE off).
+ * GLOBAL MASK, NOT THE INSTANCE'S IE.  Masking only this instance's RX DMA IE (the form used
+ * until 2026-10-23) is a priority inversion under the rate-monotonic map: while leg A's IE is
+ * clear the foreground can still be preempted by the LOWER-priority leg-B ISR, and a leg-A block
+ * that completes meanwhile waits for leg B's whole callback before the IE comes back.  On AK1024
+ * (A48 -> B44.1, M100 2ch) leg A's callback was seen to start 40-120 us late, only while the main
+ * loop was free to run the 5 ms transport health check that calls these readers
+ * (REPORT_asrc_obs_spike_2026-10-22 section 6).  The global mask bounds the added latency of every
+ * vector to the copies inside -- a few tens of instructions; callers keep only counter copies and
+ * plain stores in it (see get_load / get_status).
+ *
+ * NORA_TDM_RX_GUARD_AB (research only, default off): g_nora_tdm_rx_guard_ie_only = 1 restores
+ * the IE-only form at run time for an on-hardware A/B.
  */
-static inline bool tdm_rx_ie_disable( uint8_t rx_dma_ch )
+#if defined(NORA_TDM_RX_GUARD_AB) && NORA_TDM_RX_GUARD_AB
+volatile uint8_t g_nora_tdm_rx_guard_ie_only = 0u;
+#endif
+
+static inline tdm_rx_guard_t tdm_rx_guard_enter( uint8_t rx_dma_ch )
 {
-    return nora_dma_irq_disable_save_hot( (nora_dma_channel_t)rx_dma_ch );
+    tdm_rx_guard_t g;
+#if defined(NORA_TDM_RX_GUARD_AB) && NORA_TDM_RX_GUARD_AB
+    if( g_nora_tdm_rx_guard_ie_only != 0u )
+    {
+        g.isr_state = 0xFFFFu;   /* tells _exit this was the IE-only form */
+        g.ie_was    = nora_dma_irq_disable_save_hot( (nora_dma_channel_t)rx_dma_ch );
+        return g;
+    }
+#endif
+    (void)rx_dma_ch;
+    g.ie_was    = false;
+    g.isr_state = __builtin_get_isr_state();
+    __builtin_disable_interrupts();
+    return g;
 }
 
-static inline void tdm_rx_ie_restore( uint8_t rx_dma_ch, bool was_enabled )
+static inline void tdm_rx_guard_exit( uint8_t rx_dma_ch, tdm_rx_guard_t g )
 {
-    nora_dma_irq_restore_hot( (nora_dma_channel_t)rx_dma_ch, was_enabled );
+#if defined(NORA_TDM_RX_GUARD_AB) && NORA_TDM_RX_GUARD_AB
+    if( g.isr_state == 0xFFFFu )
+    {
+        nora_dma_irq_restore_hot( (nora_dma_channel_t)rx_dma_ch, g.ie_was );
+        return;
+    }
+#endif
+    (void)rx_dma_ch;
+    __builtin_set_isr_state( g.isr_state );
 }
 
 
@@ -2672,6 +2772,10 @@ static inline __attribute__((always_inline)) void tdm_rx_block(
     nora_spi_i2s_tdm_diag_note_errflags( &inst->diag,
         nora_spi_i2s_tdm_hw_sample_ack_errflags( inst->spi_inst ) );
 
+    // Take the block event BEFORE the snapshot clears it (see rx_take_seq): from here to the exit below the
+    // instance reports the event as held, so its hand-off to the callback is observable without a gap.
+    inst->rx_take_seq = (uint16_t)( inst->rx_take_seq + 1u );
+    __asm__ volatile ( "" ::: "memory" );
     dma_stat = nora_dma_isr_snapshot_hot( (nora_dma_channel_t)rx_ch );
 
     // Preserve DMAxSTAT before HALF/DONE resolution. In particular, an OVERRUN-only
@@ -2690,6 +2794,7 @@ static inline __attribute__((always_inline)) void tdm_rx_block(
     tdm_get_src_ptr( dma_stat, inst->rx_buffer, half_pos, &src_ptr );
     if( src_ptr == NULL )
     {
+        inst->rx_ret_seq = inst->rx_take_seq;
         nora_spi_i2s_tdm_diag_isr_end( &inst->diag );
         nora_cpu_load_prof_exit();
         return;
@@ -2701,6 +2806,7 @@ static inline __attribute__((always_inline)) void tdm_rx_block(
         // first block / fault): there is no writable TX half this block. Skip rather than
         // hand the callback a NULL dst -- the public contract is that dst is always valid
         // when block_cb runs. (Mirrors the src_ptr guard above.)
+        inst->rx_ret_seq = inst->rx_take_seq;
         nora_spi_i2s_tdm_diag_isr_end( &inst->diag );
         nora_cpu_load_prof_exit();
         return;
@@ -2718,6 +2824,7 @@ static inline __attribute__((always_inline)) void tdm_rx_block(
         inst->block_cb( src_ptr, dst_ptr, inst->block_user );
     }
 
+    inst->rx_ret_seq = inst->rx_take_seq;
     nora_spi_i2s_tdm_diag_isr_end( &inst->diag );
     nora_cpu_load_prof_exit();
 }

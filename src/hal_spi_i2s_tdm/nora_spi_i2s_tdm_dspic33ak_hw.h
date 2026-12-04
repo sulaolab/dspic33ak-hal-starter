@@ -33,26 +33,35 @@
 
 #define NORA_SPI_I2S_TDM_DSPIC33AK_DEV_AK512   (1)
 #define NORA_SPI_I2S_TDM_DSPIC33AK_DEV_AK128   (2)
+#define NORA_SPI_I2S_TDM_DSPIC33AK_DEV_AK1024  (3)
 
-#if   defined(__dsPIC33AK512MPS512__)
+/* dsPIC33AK512MPS506 is the 64-pin member of the same family data sheet (DS70005591):
+ * SPI1-4, the same DMA trigger encodings and the same SPI register map, so it builds
+ * the AK512 table. Which legs a board actually instantiates is the transport
+ * configuration's business, not this device switch's. */
+#if   defined(__dsPIC33AK512MPS512__) || defined(__dsPIC33AK512MPS506__)
   #define NORA_SPI_I2S_TDM_DSPIC33AK_DEVICE \
       NORA_SPI_I2S_TDM_DSPIC33AK_DEV_AK512
 #elif defined(__dsPIC33AK128MC106__)
   #define NORA_SPI_I2S_TDM_DSPIC33AK_DEVICE \
       NORA_SPI_I2S_TDM_DSPIC33AK_DEV_AK128
+#elif defined(__dsPIC33AK1024MPS614__)
+  #define NORA_SPI_I2S_TDM_DSPIC33AK_DEVICE \
+      NORA_SPI_I2S_TDM_DSPIC33AK_DEV_AK1024
 #else
-  #error "Unsupported device -- the dsPIC33AK SPI/I2S/TDM backend expects __dsPIC33AK512MPS512__ or __dsPIC33AK128MC106__."
+  #error "Unsupported device -- the SPI/I2S/TDM backend supports AK512MPS512/MPS506, AK128MC106 and AK1024MPS614."
 #endif
 
 
-// Physical SPI instances present on the device (data sheet). SPI4 is AK512 only.
+// Physical SPI instances present on the device: SPI1-4 on AK512/AK1024, SPI1-3 on AK128.
 // TDM_SPI_INST_COUNT is the number of silicon SPI instances on the built device
 // (the size of s_spi_dev[]); the core uses it to bound-check an instance.
 typedef enum {
     TDM_SPI1 = 0,
     TDM_SPI2 = 1,
     TDM_SPI3 = 2,
-#if NORA_SPI_I2S_TDM_DSPIC33AK_DEVICE == NORA_SPI_I2S_TDM_DSPIC33AK_DEV_AK512
+#if (NORA_SPI_I2S_TDM_DSPIC33AK_DEVICE == NORA_SPI_I2S_TDM_DSPIC33AK_DEV_AK512) || \
+    (NORA_SPI_I2S_TDM_DSPIC33AK_DEVICE == NORA_SPI_I2S_TDM_DSPIC33AK_DEV_AK1024)
     TDM_SPI4 = 3,
 #endif // NORA_SPI_I2S_TDM_DSPIC33AK_DEVICE == NORA_SPI_I2S_TDM_DSPIC33AK_DEV_AK512
     TDM_SPI_INST_COUNT

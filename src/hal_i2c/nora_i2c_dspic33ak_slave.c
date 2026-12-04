@@ -39,6 +39,14 @@ static nora_i2c_slave_config_t g_cfg[NORA_I2C_INST_SUPPORTED_COUNT];
 static bool                         g_active[NORA_I2C_INST_SUPPORTED_COUNT];
 static bool                         g_reading[NORA_I2C_INST_SUPPORTED_COUNT];
 
+/* One event line serves both roles on this silicon -- see the header. */
+nora_i2c_status_t nora_i2c_slave_set_interrupt_priority(
+    nora_i2c_instance_t inst,
+    uint8_t priority)
+{
+    return nora_i2c_set_interrupt_priority(inst, priority);
+}
+
 /* --------------------------------------------------------------------------
  * Init
  * -------------------------------------------------------------------------- */

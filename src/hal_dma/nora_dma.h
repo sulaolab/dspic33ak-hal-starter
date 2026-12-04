@@ -262,7 +262,8 @@ void nora_dma_irq_enable(nora_dma_channel_t ch, bool enable);
  * Task level only: IPCx is never written by hardware or by an ISR, so this is an
  * ordinary read-modify-write with a single writer. Programming a priority while
  * that channel's interrupt is enabled is the caller's decision -- an interrupt
- * already in flight keeps the level it was accepted at. */
+ * already in flight keeps the level it was accepted at. A priority above 7 or an
+ * invalid channel writes nothing. Same contract as the dsPIC33CK NORA HAL. */
 void nora_dma_irq_set_priority(nora_dma_channel_t ch, uint8_t prio);
 
 /* Read back a channel's CPU interrupt priority (0..7); 0 for an invalid channel.

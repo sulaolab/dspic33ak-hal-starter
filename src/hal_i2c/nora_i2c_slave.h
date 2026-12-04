@@ -85,6 +85,25 @@ typedef struct {
 } nora_i2c_slave_config_t;
 
 /*
+ * Set the CPU interrupt priority of the line the slave is serviced on.
+ *
+ * On this silicon that is the instance's ONE event line (address / data / STOP
+ * are aggregated into it), which is the same line nora_i2c_set_interrupt_priority()
+ * programs: here the two setters write the same IPC fields. The call exists so a
+ * slave application is source-portable to a NORA backend whose peripheral has a
+ * separate slave interrupt (dsPIC33CK: SI2Cx), where the master setter would
+ * leave the slave line at its reset priority.
+ *
+ * Call it BEFORE nora_i2c_slave_init(). Valid range 0..7. Returns
+ * NORA_I2C_ERR_INVALID_ARG for an out-of-range instance or priority and
+ * NORA_I2C_ERR_NOT_PRESENT for an instance this device does not have -- the same
+ * answers as nora_i2c_set_interrupt_priority().
+ */
+nora_i2c_status_t nora_i2c_slave_set_interrupt_priority(
+    nora_i2c_instance_t inst,
+    uint8_t priority);
+
+/*
  * Configure the instance as a slave at config->addr7 (right-justified 7-bit;
  * above 0x7F is NORA_I2C_ERR_INVALID_ARG) and enable it.
  *
