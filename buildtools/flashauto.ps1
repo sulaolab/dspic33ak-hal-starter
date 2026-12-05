@@ -20,7 +20,8 @@
 # name. A second guard (2026-12-06) reads the names as they were typed -- the process
 # command line for `pwsh -File`, otherwise the calling statement, and one call frame
 # up for resetauto.ps1 -- and refuses a prefix with exit 2 before anything touches a
-# board. A hashtable splat (@h) is not checked.
+# board. It is best effort: the keys of a hashtable splat (@h) cannot be seen, so a
+# warning says the check was partial and only the names typed beside it are checked.
 
 param(
     [switch]$Reset,
@@ -51,43 +52,46 @@ if ($args.Count -gt 0) {
     [Console]::Error.WriteLine("flashauto.ps1: declared parameters: $declared")
     exit 2
 }
-
 # PowerShell expands a unique prefix of a parameter name by itself (-Res -> -ResetOnly,
 # -Ser -> -Serial) before this script runs, so the $args guard above never sees it. Read
 # the names as they were typed and refuse a prefix: every parameter must be spelled out in
-# full (a declared name or alias). Where the typed words cannot be seen (a hashtable
-# splat), nothing extra is checked.
+# full (a declared name or alias).
 #   pwsh -File flashauto.ps1 ...      -> the process command line
 #   .\flashauto.ps1 ... / & ... ...   -> the calling statement, parsed
 #   resetauto.ps1 (@args)             -> the same, one call frame up
+# This is a BEST-EFFORT guard. The keys of a hashtable splat (@h) cannot be seen, and an
+# unusual call form may hide the statement. Then every name that WAS read is still checked,
+# a warning says the check was partial, and the run goes on: a caller that spells its
+# parameters out is never refused for the way it calls the script. "No names typed" and
+# "names could not be read" are told apart by $script:FlashautoNamesPartial.
+$script:FlashautoNamesPartial = $false
 function Get-FlashautoTypedNames([int]$At, $Frames) {
     $inv = if ($At -lt $Frames.Count) { $Frames[$At].InvocationInfo } else { $null }
-    if (-not $inv) { return $null }
+    if (-not $inv) { $script:FlashautoNamesPartial = $true; return }
     $stmt = if ($inv.PSObject.Properties['Statement']) { $inv.Statement } else { $null }
     if (-not $stmt -and $inv.Line) { $stmt = $inv.Line.Substring([Math]::Max(0, $inv.OffsetInLine - 1)) }
     if (-not $stmt) {
         $cl = [string[]]@([Environment]::GetCommandLineArgs())
         $i = [Array]::FindIndex($cl, [Predicate[string]] { param($x) $x -match '^-(?i:f|file)$' })
-        if ($i -lt 0 -or ($i + 2) -ge $cl.Count) { return @() }
-        return @($cl[($i + 2)..($cl.Count - 1)] | Where-Object { $_ -match '^-[A-Za-z]' } |
-            ForEach-Object { ($_.Substring(1) -split ':', 2)[0] })
+        if ($i -lt 0) { $script:FlashautoNamesPartial = $true; return }
+        if (($i + 2) -ge $cl.Count) { return }   # -File <script> and nothing after it: no names typed
+        $cl[($i + 2)..($cl.Count - 1)] | Where-Object { $_ -match '^-[A-Za-z]' } |
+            ForEach-Object { ($_.Substring(1) -split ':', 2)[0] }
+        return
     }
     $ast = [System.Management.Automation.Language.Parser]::ParseInput($stmt, [ref]$null, [ref]$null)
     $cmd = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | Where-Object {
             ($inv.InvocationName -eq '&' -and $_.InvocationOperator -eq 'Ampersand') -or
             ($_.GetCommandName() -and $_.GetCommandName() -eq $inv.InvocationName) }) | Select-Object -First 1
-    if (-not $cmd) { return $null }
-    $names = @($cmd.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] } |
-        ForEach-Object { $_.ParameterName })
+    if (-not $cmd) { $script:FlashautoNamesPartial = $true; return }
+    $cmd.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] } |
+        ForEach-Object { $_.ParameterName }
     $splat = @($cmd.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.VariableExpressionAst] -and $_.Splatted })
-    if (-not $splat.Count) { return $names }
-    if (@($splat | Where-Object { $_.VariablePath.UserPath -ne 'args' }).Count) { return $null }
-    $outer = Get-FlashautoTypedNames ($At + 1) $Frames
-    if ($null -eq $outer) { return $null }
-    return @($names + $outer)
+    if (@($splat | Where-Object { $_.VariablePath.UserPath -ne 'args' }).Count) { $script:FlashautoNamesPartial = $true }
+    if (@($splat | Where-Object { $_.VariablePath.UserPath -eq 'args' }).Count) { Get-FlashautoTypedNames ($At + 1) $Frames }
 }
-$typedNames = Get-FlashautoTypedNames 0 @(Get-PSCallStack)
-if ($typedNames) {
+$typedNames = @(Get-FlashautoTypedNames 0 @(Get-PSCallStack))
+if ($typedNames.Count) {
     $spelled = @{}
     foreach ($p in $MyInvocation.MyCommand.Parameters.Values) {
         $spelled[$p.Name.ToLowerInvariant()] = $p.Name
@@ -104,6 +108,10 @@ if ($typedNames) {
         [Console]::Error.WriteLine("flashauto.ps1: nothing was flashed or reset. Spell every parameter out in full.")
         exit 2
     }
+}
+if ($script:FlashautoNamesPartial) {
+    Write-Warning ("flashauto.ps1: the abbreviated-parameter check is partial (best effort): a hashtable splat or the call form " +
+        "hides some parameter names. The names that could be read were checked; spell the rest out in full.")
 }
 
 $ErrorActionPreference = 'Stop'
