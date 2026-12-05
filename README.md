@@ -3,11 +3,10 @@
 ## HAL alignment preparation
 
 The preparation update keeps the ten published HAL module directories
-byte-identical with the canonical HAL surface (81 mapped files). The I2C
+byte-identical with the canonical HAL surface (81 mapped files).
 NVM and UDID are not standalone publication targets in this pipeline, but
 their four existing starter files are also checked against canonical.
-The I2C
-caller now supplies `peripheral_clock_hz` rather than the former `fcy_hz`
+The I2C caller now supplies `peripheral_clock_hz` rather than the former `fcy_hz`
 field. Its board clock contract is SYSCLK / 2 (100 MHz for this starter),
 and its 400 kHz BRG adjustment remains explicitly uncalibrated at zero.
 Electrical Fast-mode timing still needs measurement on the intended board;
