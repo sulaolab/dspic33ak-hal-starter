@@ -183,9 +183,6 @@ Run these from the repository root:
 # Reset only
 .\buildtools\flashauto.ps1 -Reset
 
-# Kept for compatibility: a no-op (the Python PKOB4 tool uses no Java)
-.\buildtools\flashauto.ps1 -CleanJava
-
 # List connected PKOB4 serial numbers
 .\buildtools\flashauto.ps1 -List
 

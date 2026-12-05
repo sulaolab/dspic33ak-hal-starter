@@ -5,6 +5,9 @@
 # e.g.:
 #   .\buildtools\resetauto.ps1                       # auto-detect the single board
 #   .\buildtools\resetauto.ps1 -Serial 020085204RYN000057
-#   .\buildtools\resetauto.ps1 -Verbose              # raw IPECMDBoost output instead
-#   .\buildtools\resetauto.ps1 -CleanJava            # clear stale boost state first
+#   .\buildtools\resetauto.ps1 -Verbose              # pass --verbose through to the reset tool
+#
+# An argument flashauto.ps1 does not declare is refused there (exit 2, nothing reset) --
+# including the removed -CleanJava; the exit code is passed on so a caller sees the refusal.
 & (Join-Path $PSScriptRoot 'flashauto.ps1') -Reset @args
+exit $LASTEXITCODE

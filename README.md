@@ -270,9 +270,6 @@ make and project-generator tools; the generated project makefiles invoke XC-DSC.
 # Reset the board without flashing
 .\buildtools\flashauto.ps1 -Reset
 
-# Kept for compatibility: -CleanJava is a no-op (the Python PKOB4 tool uses no Java)
-.\buildtools\flashauto.ps1 -CleanJava
-
 # List connected PKOB4 serials
 .\buildtools\flashauto.ps1 -List
 

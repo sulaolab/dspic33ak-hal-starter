@@ -4,6 +4,16 @@
 # progress log with a 5s heartbeat (proof-of-life during long waits). Pass -Verbose to
 # pass --verbose through to the tools (more detail), or -Quiet to suppress this wrapper's
 # own status lines. See resetauto.ps1 for a reset-only shortcut.
+#
+# AN ARGUMENT THIS SCRIPT DOES NOT DECLARE IS AN ERROR, AND NOTHING IS FLASHED OR RESET.
+# The param block carries no [CmdletBinding()] (it cannot: it declares its own
+# -Verbose, which an advanced script already owns as a common parameter), so
+# PowerShell does not refuse an unknown name itself -- it puts it into $args. The
+# script used to ignore $args and run the normal flash path, so `flashauto.ps1 -Help`
+# programmed the board. The guard right after the param block now stops on any $args
+# entry (exit 2) before anything touches a board -- this also covers the removed
+# -CleanJava switch (2026-12-05). There is still no -Help: read this header, or use
+# -DryRun / -List, which are declared and safe.
 
 param(
     [switch]$Reset,
@@ -11,8 +21,6 @@ param(
     [switch]$DryRun,
     [switch]$Verbose,
     [switch]$Quiet,
-    [Alias('clean-java')]
-    [switch]$CleanJava,
     [string]$Serial = $env:PKOB4_SERIAL,
     [string]$Device = '',
     [string]$ResetDevice,
@@ -23,6 +31,19 @@ param(
     [string]$ToolsDir = $env:FLASH_RESET_TOOLS,
     [int]$ResetTimeoutSec = 120
 )
+
+# Unknown arguments: refuse before anything else runs (see the header).  Everything a
+# caller passes that matches no declared parameter -- a misspelt, invented or removed
+# switch such as -Help or -CleanJava, or a positional value left over once every
+# declared parameter is bound -- lands in $args here.  (A bare positional value still
+# binds to the first unbound declared string parameter, as before; pass every value by name.)
+if ($args.Count -gt 0) {
+    $declared = ($MyInvocation.MyCommand.Parameters.Keys | Sort-Object | ForEach-Object { "-$_" }) -join ' '
+    [Console]::Error.WriteLine("flashauto.ps1: unknown argument(s): $($args -join ' ')")
+    [Console]::Error.WriteLine("flashauto.ps1: nothing was flashed or reset. There is no -Help: read the header of this script, or use -DryRun / -List.")
+    [Console]::Error.WriteLine("flashauto.ps1: declared parameters: $declared")
+    exit 2
+}
 
 $ErrorActionPreference = 'Stop'
 
@@ -187,24 +208,6 @@ function Invoke-CheckedExe {
     }
 }
 
-function Invoke-ResetJavaCleanup {
-    param(
-        [string]$ResetTool,
-        [bool]$DryRun
-    )
-
-    if ($DryRun) {
-        Write-Status "Dry-run: would run reset_pkob4 --clean-java (a no-op: the Python PKOB4 tool uses no Java)."
-        return
-    }
-
-    $cleanupArgs = @('--clean-java')
-    if (-not $Quiet) { $cleanupArgs += '--verbose' }
-
-    Write-Status "-CleanJava is a no-op now (the Python PKOB4 tool uses no Java)."
-    Invoke-CheckedExe -Exe $ResetTool -Arguments $cleanupArgs
-}
-
 $repoRoot = Resolve-HalStarterRepoRoot -RequestedRoot $Root
 $projectDir = Resolve-HalStarterProjectDir -RepoRoot $repoRoot -RequestedProjectDir $ProjectDir
 $configurations = Get-HalStarterConfigurations -ProjectDir $projectDir
@@ -254,9 +257,6 @@ if ($Reset) {
     if ($DryRun) { $resetArgs += '--dry-run' }
     Write-Status "Reset device: not checked (a reset needs no device)"
     Write-Status "Reset timeout: ${ResetTimeoutSec}s"
-    if ($CleanJava) {
-        Invoke-ResetJavaCleanup -ResetTool $resetTool -DryRun $DryRun
-    }
     Invoke-CheckedExe -Exe $resetTool -Arguments $resetArgs
     Write-Status "flashauto: reset completed"
     return
@@ -293,9 +293,6 @@ if ($DryRun) { $resetArgs += '--dry-run' }
 
 Write-Status "Running reset after successful flash..."
 Write-Status "Reset timeout: ${ResetTimeoutSec}s"
-if ($CleanJava) {
-    Invoke-ResetJavaCleanup -ResetTool $resetTool -DryRun $DryRun
-}
 $resetStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 Invoke-CheckedExe -Exe $resetTool -Arguments $resetArgs
 $resetStopwatch.Stop()
