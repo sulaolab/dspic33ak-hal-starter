@@ -113,8 +113,9 @@ Main options:
 ```
 
 Accepted for command-line compatibility and **ignored**: `--timeout`,
-`--warm-timeout`, `--cold-timeout`, `--reset-device`, `--check-java`,
-`--shutdown-boost`, `--clean-java` (there is no Java / Boost server any more).
+`--warm-timeout`, `--cold-timeout`, `--reset-device`.
+Any other option is **refused** (exit 1, no PKOB4 is opened) -- including the
+removed Java options `--check-java`, `--shutdown-boost`, `--clean-java`.
 
 ### Device type (`--device`)
 
