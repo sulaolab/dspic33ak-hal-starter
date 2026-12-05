@@ -1,5 +1,5 @@
 # test_flashauto_args.ps1 - flashauto.ps1 / resetauto.ps1 refuse an undeclared argument
-# (exit 2) and call no flash/reset tool. No board, no USB, no serial monitor is touched.
+# or an abbreviated parameter name (exit 2) and call no flash/reset tool. No board, no USB, no serial monitor is touched.
 #
 #   pwsh -NoProfile -File buildtools\tests\test_flashauto_args.ps1      # exit 0 = PASS
 #
@@ -27,14 +27,20 @@ foreach ($tool in 'flash_pkob4', 'reset_pkob4', 'read_udid_pkob4') {
 
 $failures = 0
 function Invoke-Case {
-    param([string]$Name, [string]$Script, [string[]]$CaseArgs, [int]$WantExit, [bool]$WantCalls)
+    param([string]$Name, [string]$Script, [string[]]$CaseArgs, [int]$WantExit, [bool]$WantCalls,
+        [string]$WantText = 'unknown argument', [switch]$InProcess)
     if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log }
-    $all = @('-NoProfile', '-File', $Script) + $CaseArgs + @('-ToolsDir', $fake, '-Serial', 'FAKE000000', '-DryRun')
+    $rest = $CaseArgs + @('-ToolsDir', $fake, '-Serial', 'FAKE000000', '-DryRun')
+    # -File: the names are read from the process command line. In process (& script ...):
+    # from the calling statement, which is the other path of the abbreviation guard.
+    $all = if ($InProcess) {
+        @('-NoProfile', '-Command', ("& '{0}' {1}; exit `$LASTEXITCODE" -f $Script, (($rest | ForEach-Object { if ($_ -like '-*') { $_ } else { "'$_'" } }) -join ' ')))
+    } else { @('-NoProfile', '-File', $Script) + $rest }
     $out = & pwsh @all 2>&1 | Out-String
     $rc = $LASTEXITCODE
     $calls = if (Test-Path -LiteralPath $log) { (Get-Content -LiteralPath $log) -join ' | ' } else { '' }
     $ok = ($rc -eq $WantExit) -and ([bool]$calls -eq $WantCalls)
-    if (-not $WantCalls) { $ok = $ok -and ($out -match 'unknown argument') }
+    if (-not $WantCalls) { $ok = $ok -and ($out -match $WantText) }
     $tag = if ($ok) { 'PASS' } else { 'FAIL' }
     "{0}  {1,-40} rc={2} calls=[{3}]" -f $tag, $Name, $rc, $calls
     if (-not $ok) {
@@ -55,6 +61,14 @@ try {
     }
     # A value left over after every declared parameter is bound.
     Invoke-Case 'flashauto -NoSuchOption value' $flashauto @('-NoSuchOption', 'value') 2 $false
+
+    # An abbreviated name: PowerShell would expand it (-Li -> -List), the guard refuses it.
+    Invoke-Case 'flashauto -List (in process) calls the fake' $flashauto @('-List') 0 $true -InProcess
+    Invoke-Case 'flashauto -Li' $flashauto @('-Li') 2 $false 'abbreviated parameter'
+    Invoke-Case 'flashauto -Li (in process)' $flashauto @('-Li') 2 $false 'abbreviated parameter' -InProcess
+    Invoke-Case 'resetauto -Li' $resetauto @('-Li') 2 $false 'abbreviated parameter'
+    Invoke-Case 'resetauto -Li (in process)' $resetauto @('-Li') 2 $false 'abbreviated parameter' -InProcess
+    Invoke-Case 'flashauto -list (other letter case) is accepted' $flashauto @('-list') 0 $true
 }
 finally {
     Pop-Location
