@@ -216,8 +216,8 @@ static inline void tdm_set_error( nora_spi_i2s_tdm_error_t err );
 // access, no runtime channel->leg lookup) and adds call overhead to an ISR that already
 // runs at 76.6% at 48k and 90.0% at 8k. The attribute costs ~1.1 KB of flash to duplicate
 // the body per vector; that is the price of the folding, and it is worth paying here.
-// tools/asrc/hotpath_invariance.py is what catches a regression of this shape -- run it
-// against a main-side baseline, not against a checked-in one.
+// Compare the generated disassembly with the same-configuration baseline: each vector
+// must retain literal channel/half-size accesses instead of a shared runtime lookup.
 typedef struct
 {
     unsigned int isr_state;
@@ -2175,9 +2175,9 @@ bool nora_spi_i2s_tdm_get_status( nora_spi_i2s_tdm_status_t* status, bool clear_
  * carried 2 such pushes at +0, the only live ISRs besides __QEI2Interrupt (a deliberate
  * trap-reproduction harness) and __DefaultInterrupt that still did.
  *
- * That is the exact shape the A1 silicon STACK ERROR keys on -- see the DO-NOT-REVERT note
- * in the application-level ASRC clock control, where a controlled A/B
- * showed 6 prologue pushes trapping at stress cycle 16 and zero pushes surviving 70.
+ * A controlled AK512 A1 stress comparison associated this prologue shape with STACK
+ * ERROR: six prologue pushes trapped at cycle 16; zero pushes survived 70 cycles.
+ * These observations motivate the workaround; they do not qualify every device revision.
  * `context` cannot remove these ones: the registers really are outside the bank.
  *
  * So move them one call deep instead.  The vector becomes `rcall <body> / retfie` with no
@@ -2195,7 +2195,8 @@ bool nora_spi_i2s_tdm_get_status( nora_spi_i2s_tdm_status_t* status, bool clear_
  *
  * Verify after touching this: the vectors must show ZERO `mov.l wN,[w15++]`.
  *   xc-dsc-objdump -d --mdfp=<DFP>/xc16 <elf> | grep -A4 '<__DMA0Interrupt>:'
- * tools/asrc/hotpath_invariance.py still guards the folding itself.
+ * Also inspect each per-vector body for literal channel/half-size accesses; a shared
+ * runtime lookup would lose the folding even if the vector prologue stayed push-free.
  */
 /*
  * A1-SILICON GATE for the ISR-prologue workaround below.
@@ -2208,12 +2209,12 @@ bool nora_spi_i2s_tdm_get_status( nora_spi_i2s_tdm_status_t* status, bool clear_
  *
  * Default 1 = keep the workaround. Set to 0 (-D APP_A1_ISR_STACK_WORKAROUND=0) to build the
  * direct form and A/B it -- which is how this should be re-evaluated on A2 silicon, where
- * the exit condition for the whole A1 STACK ERROR investigation already lives. The die
- * revision is a RUNTIME fact (app_silicon.c prints it in the boot banner), so this cannot
- * key off it automatically; it is a deliberate build choice.
+ * this workaround must be validated again. The die revision must be identified by the
+ * integrator at runtime; the compiler cannot infer it from the device selection.
+ * Disabling the workaround is therefore a deliberate, separately validated build choice.
  *
- * Rationale and measurements: the ISR W15 prologue-push audit, and the DO-NOT-REVERT
- * note in the application-level ASRC clock control.
+ * The prologue shape, measured stress comparison and disassembly checks are described
+ * immediately above; keep the per-vector specialization when changing this build choice.
  */
 #ifndef APP_A1_ISR_STACK_WORKAROUND
 #define APP_A1_ISR_STACK_WORKAROUND (1)
@@ -2687,8 +2688,8 @@ static bool tdm_config_is_supported( const tdm_spi_leg_t* leg, const nora_spi_i2
  * clear the foreground can still be preempted by the LOWER-priority leg-B ISR, and a leg-A block
  * that completes meanwhile waits for leg B's whole callback before the IE comes back.  On AK1024
  * (A48 -> B44.1, M100 2ch) leg A's callback was seen to start 40-120 us late, only while the main
- * loop was free to run the 5 ms transport health check that calls these readers
- * (REPORT_asrc_obs_spike_2026-10-22 section 6).  The global mask bounds the added latency of every
+ * loop was free to run a 5 ms transport health check that calls these readers.
+ * The global mask bounds the added latency of every
  * vector to the copies inside -- a few tens of instructions; callers keep only counter copies and
  * plain stores in it (see get_load / get_status).
  *

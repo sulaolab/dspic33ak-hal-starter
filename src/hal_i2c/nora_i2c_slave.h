@@ -22,8 +22,8 @@
 #endif
 
 /*
- * I2C slave interrupt-vector ownership -- see board/i2c/nora_i2c_conf.h for the
- * full description and for how a project turns it off.
+ * I2C slave interrupt-vector ownership. Set NORA_I2C_DEFINE_SLAVE_VECTORS in
+ * the build or an optional integrator-supplied nora_i2c_conf.h:
  *
  *   1 (default) : the device layer defines _I2CxInterrupt / _I2CxRXInterrupt /
  *                 _I2CxTXInterrupt for every instance the silicon has, each

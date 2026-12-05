@@ -683,9 +683,8 @@ static nora_clock_status_t dspic33ak_pll_program(
     /*
      * Already locked on exactly these settings: nothing to do, and NOTHING IS
      * WRITTEN.  This is the idempotent case and it matters because
-     * sonora_clock_pll2_from_refi1() is reached from four separate board entry
-     * points that each secure PLL2, so an application using more than one of them
-     * asks for the same operating point twice in a boot.  Answering that by
+     * multiple board consumers may independently request the same PLL operating
+     * point during boot. Answering a repeated request by
      * taking the PLL out of lock and putting it back would be a glitch on a clock
      * something is already using, for no change.
      */

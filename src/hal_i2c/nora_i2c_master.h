@@ -39,6 +39,11 @@ extern "C" {
  *
  * If a target rate matters, measure SCL with a scope.
  */
+/* Migration: fcy_hz was renamed peripheral_clock_hz and brg_adjust_counts was
+ * inserted before timeout_ms. Rewrite positional initializers as designated
+ * initializers and explicitly select the correction; old field positions can
+ * move a timeout into the BRG correction and shift the callback. Recompile all
+ * callers against this header; the structure layout is not ABI-compatible. */
 typedef struct {
     uint32_t peripheral_clock_hz;
     uint32_t bus_hz;

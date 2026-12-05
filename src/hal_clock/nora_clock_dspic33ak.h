@@ -28,7 +28,7 @@
  *
  * WHO MAY INCLUDE THIS
  *   Board / platform bring-up that genuinely owns the AK clock tree
- *   (board/clock/, the resident engine's boot platform, UART board wiring).
+ *   (clock initialization, the boot platform, UART board wiring).
  *   Application and DSP code must not: if application code needs a frequency, it
  *   wants nora_clock_get_fcy_hz().
  */

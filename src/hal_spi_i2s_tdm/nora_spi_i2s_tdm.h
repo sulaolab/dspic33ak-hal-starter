@@ -29,7 +29,8 @@
 // Known sibling-HAL dependencies: nora_dma (required),
 // and the load monitor's use of the NORA high-resolution timer public API (nora_high_res_timer_*,
 // runtime-gated via is_initialized()) -- a clean sibling-HAL dependency, like nora_dma. The
-// debug-only deps (<stdio.h>, nora_tick_timer.h for timestamps, board_dbg_pins.h scope pins)
+// debug-only deps (<stdio.h>, nora_tick_timer.h for timestamps, an integrator-supplied
+// board_dbg_pins.h defining BOARD_DBG_PIN_E4/H0 and including nora_gpio.h)
 // are included only under ENA_TDM_DBG, so the default (debug-off) core pulls none of them.
 //===========================================================
 

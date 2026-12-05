@@ -16,10 +16,11 @@
 #include "board_pins.h"
 #include "board.h"
 #include "sst26_min.h"
+#include "starter_clock.h"
 
 /* SPI4 config (matches the values validated on this board). */
 #define SST26_SPI_INSTANCE   NORA_SPI_INST_4
-#define SST26_SPI_PBCLK_HZ   (100000000UL)
+#define SST26_SPI_INPUT_HZ   STARTER_CLOCK_SYS_HZ /* CLKGEN9 = PLL1 / 1 */
 #define SST26_SPI_SCK_HZ     (12500000UL)
 #define SST26_SPI_MODE       NORA_SPI_MODE_0
 
@@ -144,9 +145,10 @@ bool sst26_min_init(void)
 
     const nora_spi_config_t cfg = {
         .instance          = SST26_SPI_INSTANCE,
-        .peripheralClockHz = SST26_SPI_PBCLK_HZ,
+        .peripheralClockHz = SST26_SPI_INPUT_HZ,
         .targetSckHz       = SST26_SPI_SCK_HZ,
         .mode              = SST26_SPI_MODE,
+        .clockSource       = NORA_SPI_CLOCK_GENERATOR,
     };
     return nora_spi_init(&s_spi, &cfg);
 }

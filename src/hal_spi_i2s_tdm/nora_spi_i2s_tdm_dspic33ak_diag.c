@@ -28,7 +28,7 @@
 #if defined(ENA_TDM_DBG)
   #include <stdio.h>                 // printf (debug build only)
   #include "nora_tick_timer.h"  // timestamp for the debug trap print
-  #include "board/board_dbg_pins.h"  // BOARD_DBG_PIN_* scope pins
+  #include "board_dbg_pins.h"  // integrator-supplied BOARD_DBG_PIN_* scope pins
   #define TDM_DBG_PRINTF(...)   printf(__VA_ARGS__)
 #else
   #define TDM_DBG_PRINTF(...)   ((void)0)

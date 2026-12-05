@@ -10,7 +10,7 @@
 // RX-block ISR was executing, over a window whose length was the shortest running leg's block
 // deadline and whose phase was locked to that leg's block boundary. Two properties of that
 // design made it unreadable once the legs stopped sharing one interrupt priority
-// (APP_ASRC_RATE_MONOTONIC_ISR: the long-deadline leg is demoted below the short one):
+// (rate-monotonic assignment: the long-deadline leg is demoted below the short one):
 //
 //   1. Wall time is RESPONSE time, not CPU time. When a higher-priority vector preempts a leg,
 //      the preemptor's whole execution is inside the leg's measured interval. Under rate-

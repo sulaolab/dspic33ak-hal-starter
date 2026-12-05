@@ -509,6 +509,21 @@ the tuning procedure, and [docs/touch-addon.md](docs/touch-addon.md) for
 provenance and for what this deliberately does not do. Set
 `HAL_STARTER_ENABLE_TOUCH` to 0 in `src/app/app_config.h` to remove it.
 
+## HAL migration notes
+
+The SPI example explicitly selects CLKGEN9 and supplies its actual 200 MHz
+input, giving BRG 7 for the 12.5 MHz SCK request. Recompile callers with the
+updated SPI/I2C headers, zero-initialize SPI handles and initialize clockSource.
+After TIMEOUT/OVERFLOW, raise CS before recovering SPI; an interrupted flash
+write needs a device-specific decision before any retry. The minimal example
+still uses unbounded SPI calls and does not implement an automatic fault retry.
+
+I2C now uses peripheral_clock_hz and an inserted brg_adjust_counts field;
+convert positional initializers to designated fields. Its 100 MHz / 400 kHz /
+zero-adjustment configuration remains uncalibrated. GPIO CN has four shared
+callback slots by default; check attach and capacity before adding registrations.
+Clean builds and host tests do not qualify electrical timing or ISR deadlines.
+
 ## License
 
 MIT No Attribution License (MIT-0). See [LICENSE](LICENSE).

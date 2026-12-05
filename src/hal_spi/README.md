@@ -22,8 +22,9 @@ configuration. This does not reset the external device. `clear_error()` cannot
 clear the recovery latch. Successful transfer plus `wait_done_ex()` establishes
 the normal safe-to-release-CS boundary.
 
-In the source HAL repository, run
-`python tools/spi_check/run_spi_check.py --cc <host-compiler>` for C contract and
-fault-path checks (the fixture is not bundled with vendored HAL-only copies). The fixture does not model electrical timing, silicon
+Zero-initialize each handle before its first use (`nora_spi_handle_t handle = {0};`
+or static storage). Recompile callers when upgrading: the handle and config
+structures have grown, so objects compiled against the old header are incompatible.
+Host contract and fault-path checks do not model electrical timing, silicon
 errata, peripheral side effects, or external-device recovery; those require
 target builds and hardware checks.
