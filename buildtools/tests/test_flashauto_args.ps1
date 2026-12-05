@@ -1,0 +1,66 @@
+# test_flashauto_args.ps1 - flashauto.ps1 / resetauto.ps1 refuse an undeclared argument
+# (exit 2) and call no flash/reset tool. No board, no USB, no serial monitor is touched.
+#
+#   pwsh -NoProfile -File buildtools\tests\test_flashauto_args.ps1      # exit 0 = PASS
+#
+# How "no tool was called" is shown: every run gets -ToolsDir pointing at a scratch
+# directory of fake flash_pkob4 / reset_pkob4 / read_udid_pkob4 .cmd files that only
+# append their name and arguments to calls.log. If a guard ever let an argument
+# through, the script would call one of the fakes (never a real PKOB4 tool) and the
+# log would no longer be empty. -DryRun and a fake -Serial keep the real path harmless
+# as well. The positive control (-List) proves the fakes are actually being called.
+
+$ErrorActionPreference = 'Stop'
+$bt = Split-Path -Parent $PSScriptRoot
+$flashauto = Join-Path $bt 'flashauto.ps1'
+$resetauto = Join-Path $bt 'resetauto.ps1'
+
+$fake = Join-Path ([IO.Path]::GetTempPath()) ("flashauto_args_" + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $fake | Out-Null
+$log = Join-Path $fake 'calls.log'
+foreach ($tool in 'flash_pkob4', 'reset_pkob4', 'read_udid_pkob4') {
+    Set-Content -LiteralPath (Join-Path $fake "$tool.cmd") -Encoding ascii -Value @(
+        '@echo off',
+        ">>""%~dp0calls.log"" echo %~n0 %*",
+        'exit /b 0')
+}
+
+$failures = 0
+function Invoke-Case {
+    param([string]$Name, [string]$Script, [string[]]$CaseArgs, [int]$WantExit, [bool]$WantCalls)
+    if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log }
+    $all = @('-NoProfile', '-File', $Script) + $CaseArgs + @('-ToolsDir', $fake, '-Serial', 'FAKE000000', '-DryRun')
+    $out = & pwsh @all 2>&1 | Out-String
+    $rc = $LASTEXITCODE
+    $calls = if (Test-Path -LiteralPath $log) { (Get-Content -LiteralPath $log) -join ' | ' } else { '' }
+    $ok = ($rc -eq $WantExit) -and ([bool]$calls -eq $WantCalls)
+    if (-not $WantCalls) { $ok = $ok -and ($out -match 'unknown argument') }
+    $tag = if ($ok) { 'PASS' } else { 'FAIL' }
+    "{0}  {1,-40} rc={2} calls=[{3}]" -f $tag, $Name, $rc, $calls
+    if (-not $ok) {
+        $script:failures++
+        $out.TrimEnd() -split "`n" | Select-Object -Last 8 | ForEach-Object { "      $_" }
+    }
+}
+
+Push-Location (Split-Path -Parent $bt)  # some flashauto.ps1 default -Root to the current directory
+try {
+    # Positive control: a declared switch reaches the (fake) tool.
+    Invoke-Case 'flashauto -List calls the fake tool' $flashauto @('-List') 0 $true
+
+    # Removed, invented or misspelt switches: refused before any tool runs.
+    foreach ($bad in '-CleanJava', '-clean-java', '-Help', '-NoSuchSwitch') {
+        Invoke-Case "flashauto $bad" $flashauto @($bad) 2 $false
+        Invoke-Case "resetauto $bad" $resetauto @($bad) 2 $false
+    }
+    # A value left over after every declared parameter is bound.
+    Invoke-Case 'flashauto -NoSuchOption value' $flashauto @('-NoSuchOption', 'value') 2 $false
+}
+finally {
+    Pop-Location
+    Remove-Item -LiteralPath $fake -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if ($failures) { "FAILED: $failures case(s)"; exit 1 }
+'PASS: all cases'
+exit 0
