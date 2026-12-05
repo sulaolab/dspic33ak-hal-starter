@@ -72,10 +72,12 @@ static void        hw_spi_irq_disable_clear( tdm_spi_inst_t inst );
 // transport core (s_spi_legs[]); the core passes the relevant fields down here.
 static const tdm_spi_dev_t s_spi_dev[] =
 {
-#if NORA_SPI_I2S_TDM_DSPIC33AK_DEVICE == NORA_SPI_I2S_TDM_DSPIC33AK_DEV_AK512
+#if (NORA_SPI_I2S_TDM_DSPIC33AK_DEVICE == NORA_SPI_I2S_TDM_DSPIC33AK_DEV_AK512) || \
+    (NORA_SPI_I2S_TDM_DSPIC33AK_DEVICE == NORA_SPI_I2S_TDM_DSPIC33AK_DEV_AK1024)
     // CHSEL[7:0] values below are transcribed from the data sheet: search for
     // "Table 13-2. DMA Channel Trigger Sources" in the dsPIC33AK512MPS512
     // Family Data Sheet (DS70005591C) -> SPInRx / SPInTx rows.
+    // AK1024 DS70005663A Table 13-2 has the same SPI1-4 trigger encodings.
     [TDM_SPI1] =
     {
         (volatile void *)&SPI1BUF, &SPI1CON1, &SPI1STAT, &SPI1BRG, &SPI1IMSK, NORA_DMA_TRIGGER_SPI1_RX, NORA_DMA_TRIGGER_SPI1_TX,

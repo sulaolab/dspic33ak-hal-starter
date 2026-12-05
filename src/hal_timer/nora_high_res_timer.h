@@ -68,6 +68,27 @@ uint32_t nora_high_res_timer_elapsed_us(uint32_t start_count);
 /* Return elapsed time from a saved count in 0.1 us units. */
 uint32_t nora_high_res_timer_elapsed_us_x10(uint32_t start_count);
 
+/*
+ * The divisor every count_to_*() uses, and a way to CORRECT it against a better
+ * reference than the one init() was handed.
+ *
+ * init() is told the clock the caller BELIEVES is feeding the timer -- typically
+ * Fcy computed from a nominal oscillator frequency. When that oscillator is not
+ * an accurate reference, every absolute microsecond figure is off by the same
+ * ratio (ratios of two timings are unaffected). A caller that has a genuine
+ * frequency reference, such as an audio crystal, can hand back a measured clock.
+ * The counter itself is NOT touched: only the divisor changes, so intervals
+ * already timed stay comparable and nothing is discontinuous except the scale.
+ *
+ * nora_high_res_timer_clk_hz() returns the current divisor, 0 before init().
+ * set_clk_hz() refuses 0 (the "unknown clock" sentinel) with ERR_INVALID_ARG and
+ * refuses to run before init() with ERR_NOT_INITIALIZED. Deliberately no band
+ * check: this HAL cannot know what is plausible; the caller that owns the
+ * reference can. Same contract and names as the dsPIC33CK NORA HAL.
+ */
+uint32_t nora_high_res_timer_clk_hz(void);
+nora_high_res_timer_status_t nora_high_res_timer_set_clk_hz(uint32_t clk_hz);
+
 #ifdef __cplusplus
 }
 #endif

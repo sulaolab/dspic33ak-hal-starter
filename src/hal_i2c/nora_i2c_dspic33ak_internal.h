@@ -23,7 +23,14 @@ nora_i2c_status_t nora_i2c_get_regs(
     nora_i2c_instance_t inst,
     const nora_i2c_regs_t **regs);
 
-uint32_t nora_i2c_calc_brg(uint32_t fcy_hz, uint32_t bus_hz);
+uint32_t nora_i2c_calc_brg(uint32_t peripheral_clock_hz, uint32_t bus_hz);
+uint32_t nora_i2c_apply_brg_adjust(
+    uint32_t brg,
+    uint32_t brg_adjust_counts);
+uint32_t nora_i2c_calc_hdlyc(
+    uint32_t peripheral_clock_hz,
+    uint32_t bus_hz,
+    uint32_t brg);
 
 /*
  * Shared per-instance role/lifecycle state. The master and slave engines set

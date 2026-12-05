@@ -33,9 +33,8 @@
  *
  * What is *not* here is event semantics. Long press, double tap, repeat: those
  * are meanings an application assigns to a press/release stream, they differ per
- * application, and the board layer already implements the one this project uses
- * (BUTTON_LONG_PRESS_MS in board/devices/button_led.c). A second copy here would
- * be two sources of truth for one behaviour.
+ * application. The application or board layer owns those thresholds and event
+ * policies; duplicating them in this HAL would create two sources of truth.
  *
  * What it is not: drift compensation over temperature and humidity, wet-finger
  * rejection, frequency hopping, or a scroller. Those are the integrator's, and

@@ -10,7 +10,7 @@
 // RX-block ISR was executing, over a window whose length was the shortest running leg's block
 // deadline and whose phase was locked to that leg's block boundary. Two properties of that
 // design made it unreadable once the legs stopped sharing one interrupt priority
-// (APP_ASRC_RATE_MONOTONIC_ISR: the long-deadline leg is demoted below the short one):
+// (rate-monotonic assignment: the long-deadline leg is demoted below the short one):
 //
 //   1. Wall time is RESPONSE time, not CPU time. When a higher-priority vector preempts a leg,
 //      the preemptor's whole execution is inside the leg's measured interval. Under rate-
@@ -85,6 +85,69 @@ extern "C" {
 //===========================================================
 #ifndef APP_DSPLOAD_WINDOW_US
 #define APP_DSPLOAD_WINDOW_US   (10000UL)
+#endif
+
+
+//===========================================================
+// DSPload `mdt=` field (MEASUREMENT ONLY, default 0 in EVERY configuration).
+//
+// The DSPload line prints max_demand as a percentage truncated to 0.1 %, so a displayed 95.0 %
+// is anywhere in [95.0, 95.1) %. Setting this to 1 appends the raw figures to the END of the
+// line:  " mdt=<max_demand_ticks>/<window_ticks>"  (ticks of the high-res timer; the window is
+// window_us * FCY / 1e6 ticks, i.e. 100 000 ticks per 1 ms window at the shipped FCY = 100 MHz --
+// no claim is made here about instruction cycles per tick). Judge a
+// 95 % limit exactly with  mdt * 100 > 95 * window  (integers). The field is at the END so every
+// parser that reads the existing line up to `bad=a/b/c/d` keeps working unchanged.
+//
+// It costs only foreground time: the console printf busy-waits in the main loop (owner NONE),
+// which is not part of demand. No ISR and no profiler code is touched.
+//
+//   0  (default) the line is exactly what it was; the instruction stream is identical to a build
+//      without this knob, excluding build-identification metadata (the image-id string).
+//   1  print the field.
+//   2  LAYOUT CONTROL for the A/B test: print nothing extra, but emit APP_DSPLOAD_MDT_PAD_NOPS
+//      nops where the field's code would be, so the function grows by the same amount as mode 1.
+//      It is a rough control, not an exact separation of "the print" from "the code moved": the
+//      string pools of mode 1 and mode 2 also differ (by 8 B), so the layouts are not identical.
+//      A mode-2 reading above mode 0 only indicates that a layout change may have the larger effect.
+//
+// Set with -Define on measurement builds; making 1 the default in a product configuration is
+// an owner decision at the final release candidate.
+//===========================================================
+#ifndef APP_DSPLOAD_PRINT_MDT
+#define APP_DSPLOAD_PRINT_MDT   (0)
+#endif
+#ifndef APP_DSPLOAD_MDT_PAD_NOPS
+#define APP_DSPLOAD_MDT_PAD_NOPS (0)
+#endif
+#if ( APP_DSPLOAD_PRINT_MDT < 0 ) || ( APP_DSPLOAD_PRINT_MDT > 2 )
+#error "APP_DSPLOAD_PRINT_MDT must be 0, 1 or 2"
+#endif
+#if ( APP_DSPLOAD_PRINT_MDT == 2 ) && ( APP_DSPLOAD_MDT_PAD_NOPS <= 0 )
+#error "APP_DSPLOAD_PRINT_MDT=2 needs APP_DSPLOAD_MDT_PAD_NOPS > 0 (zero or negative silently equals mode 0)"
+#endif
+
+
+//===========================================================
+// Run totals (MEASUREMENT ONLY, default 0).
+//
+// 1 adds, per owner, a monotonic self-time total that is never cleared and never windowed, plus
+// per-owner entry counts and a sequence number bumped by every hook. A caller running as owner X
+// can then take a consistent (timer, totals) pair with no masking of its own -- read seq, the
+// timer and the totals, re-read seq, retry on a change -- and the difference of two such pairs
+// splits that interval EXACTLY into X's own time and the time each other owner took inside it.
+// That is the per-invocation wall / exclusive / preemption split the windowed figures above
+// cannot give, because they are window sums and lose which invocation a tick belonged to.
+//
+// Updated inside the hooks' EXISTING masked region (no new critical section): about ten
+// instructions per hook when armed at run time, one load and a branch when not. 0 compiles
+// none of it, so a build without it is unchanged.
+//===========================================================
+#ifndef NORA_CPU_LOAD_PROF_RUN_TOTALS
+#define NORA_CPU_LOAD_PROF_RUN_TOTALS   (0)
+#endif
+#if NORA_CPU_LOAD_PROF_RUN_TOTALS && !NORA_CPU_LOAD_PROF
+#error "NORA_CPU_LOAD_PROF_RUN_TOTALS needs NORA_CPU_LOAD_PROF=1 (it lives in the profiler's hooks)"
 #endif
 
 
@@ -164,7 +227,9 @@ typedef struct
 //
 // window_period_ticks is in raw high-res-timer counts -- the CALLER converts from microseconds,
 // because the tick rate is the application's choice (main.c initialises the timer with
-// timer_clk_hz = FCY, so one tick is one instruction cycle) and this module must not assume it.
+// timer_clk_hz = FCY, so a window is window_us * FCY / 1e6 ticks: 100 000 per 1 ms at the shipped
+// FCY = 100 MHz; no claim is made about instruction cycles per tick) and this module must not
+// assume it.
 // 0 is rejected (the profiler stays in its
 // current state) because a zero-length window has no meaning and would spin the advance loop.
 // Call once the timer is running, and again whenever the length changes.

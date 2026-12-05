@@ -28,7 +28,7 @@
  *
  * WHO MAY INCLUDE THIS
  *   Board / platform bring-up that genuinely owns the AK clock tree
- *   (board/clock/, the resident engine's boot platform, UART board wiring).
+ *   (clock initialization, the boot platform, UART board wiring).
  *   Application and DSP code must not: if application code needs a frequency, it
  *   wants nora_clock_get_fcy_hz().
  */
@@ -150,7 +150,16 @@ typedef enum {
     /* A caller declared a frequency that contradicts one this HAL determines (the
      * contract's FRC frequency, or a PLL output read from its registers). Restating
      * the known value is accepted; disagreeing with it is not. */
-    NORA_CLOCK_DSPIC33AK_DIAG_SOURCE_HZ_CONFLICT    = 13
+    NORA_CLOCK_DSPIC33AK_DIAG_SOURCE_HZ_CONFLICT    = 13,
+
+    /* A PLL had to be stopped to change its dividers and would not stop: writing
+     * ON = 0 is a request that the hardware ORs with every consumer's clock
+     * request (DS70005591D 12.4.1), so a PLL something is still using keeps
+     * running. POSTDIV1/POSTDIV2 must not be changed while a PLL is operating
+     * (12.4.6.1 step 3b), so the call is refused with the dividers untouched
+     * rather than writing them to a running PLL. Requesting the settings it is
+     * ALREADY locked on is not affected -- that needs no write and succeeds. */
+    NORA_CLOCK_DSPIC33AK_DIAG_PLL_STOP_REFUSED      = 14
 } nora_clock_dspic33ak_diag_t;
 
 /* -------------------------------------------------------------------------- */
@@ -173,11 +182,12 @@ typedef enum {
  */
 typedef struct {
     uint32_t oscctrl;
-    uint32_t clkfail;
+    uint32_t clkfail; /* Legacy CLKFAIL, or CLKFAIL1 on devices with two banks. */
     uint32_t pll1con;
     uint32_t pll1div;
     uint32_t pll2con;
     uint32_t pll2div;
+    uint32_t clkfail2; /* Second failure bank where present; zero on legacy devices. */
 } nora_clock_dspic33ak_raw_t;
 
 void nora_clock_dspic33ak_raw_capture(nora_clock_dspic33ak_raw_t *out);

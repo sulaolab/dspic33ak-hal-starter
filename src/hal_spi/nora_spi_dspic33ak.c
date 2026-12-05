@@ -122,12 +122,6 @@ bool nora_spi_init(nora_spi_handle_t *handle, const nora_spi_config_t *config)
         return false;   /* cannot record a result without a handle */
     }
 
-    handle->initialized = false;
-    handle->actualSckHz = 0u;
-    handle->busy        = false;
-    handle->overflow    = false;
-    handle->lastResult  = NORA_SPI_RESULT_OK;
-
     if (config == 0)
     {
         (void)dspic33ak_spi_set_result(handle, NORA_SPI_RESULT_INVALID_ARG);
@@ -154,8 +148,20 @@ bool nora_spi_init(nora_spi_handle_t *handle, const nora_spi_config_t *config)
         return false;
     }
 
-    /* BRG = Fpb/(2*Fsck) - 1 ; clamp to the 13-bit field. */
-    uint32_t divider = config->peripheralClockHz / (2u * config->targetSckHz);
+    if ((config->clockSource != NORA_SPI_CLOCK_GENERATOR) &&
+        (config->clockSource != NORA_SPI_CLOCK_DEFAULT))
+    {
+        /* DS80001162E #27: Host mode must not use the peripheral bus clock.
+         * DEFAULT therefore means GENERATOR on this backend. */
+        (void)dspic33ak_spi_set_result(handle, NORA_SPI_RESULT_UNSUPPORTED);
+        return false;
+    }
+
+    /* ceil(input/(2*maximumSck)), without overflowing 2*maximumSck.
+     * Reject an unattainably low limit rather than silently exceeding it. */
+    uint32_t quotient = config->peripheralClockHz / config->targetSckHz;
+    uint32_t remainder = config->peripheralClockHz % config->targetSckHz;
+    uint32_t divider = quotient / 2u + ((quotient % 2u != 0u || remainder != 0u) ? 1u : 0u);
     if (divider < 1u)
     {
         divider = 1u;   /* requested SCK above max; use fastest (BRG=0) */
@@ -163,8 +169,32 @@ bool nora_spi_init(nora_spi_handle_t *handle, const nora_spi_config_t *config)
     uint32_t brg = divider - 1u;
     if (brg > DSPIC33AK_SPI_BRG_MAX)
     {
-        brg = DSPIC33AK_SPI_BRG_MAX;
+        (void)dspic33ak_spi_set_result(handle, NORA_SPI_RESULT_UNSUPPORTED);
+        return false;
     }
+
+    /* Validation above is intentionally side-effect free. A failed re-init
+     * leaves an already-running module and its retained recovery config intact.
+     * The caller can inspect lastResult without losing the previous binding. */
+    if (handle->initialized && handle->busy)
+    {
+        (void)dspic33ak_spi_set_result(handle, NORA_SPI_RESULT_BUSY);
+        return false;
+    }
+
+    if (handle->initialized && (handle->instance != config->instance))
+    {
+        const dspic33ak_spi_regs_t *old = dspic33ak_spi_regs_for(handle->instance);
+        if (old != 0)
+        {
+            dspic33ak_spi_reg_clear(old->con1, DSPIC33AK_SPI_CON1_ON);
+        }
+    }
+
+    handle->actualSckHz = 0u;
+    handle->busy        = false;
+    handle->overflow    = false;
+    handle->recoveryRequired = false;
 
     /* Disable + clear before reconfiguring. */
     *r->con1 = 0u;
@@ -173,10 +203,12 @@ bool nora_spi_init(nora_spi_handle_t *handle, const nora_spi_config_t *config)
     /*
      * Compose CON1: master, 8-bit, plain SPI (no audio/frame), ignore
      * overflow/underrun. MODE16/MODE32 stay 0 for 8-bit. AUDEN/FRMEN/MCLKEN
-     * stay 0. DISSCK/DISSDO/DISSDI stay 0 (all lines active).
+     * stay 0 except MCLKEN (CLKGEN9, erratum 27).
+     * DISSCK/DISSDO/DISSDI stay 0 (all lines active).
      */
     uint32_t con1 = 0u;
     con1 |= DSPIC33AK_SPI_CON1_MSTEN;
+    con1 |= DSPIC33AK_SPI_CON1_MCLKEN;
     con1 |= DSPIC33AK_SPI_CON1_IGNROV;
     con1 |= DSPIC33AK_SPI_CON1_IGNTUR;
     con1 |= dspic33ak_spi_mode_bits(config->mode);
@@ -192,10 +224,41 @@ bool nora_spi_init(nora_spi_handle_t *handle, const nora_spi_config_t *config)
     dspic33ak_spi_reg_set(r->con1, DSPIC33AK_SPI_CON1_ON);
 
     handle->instance    = config->instance;
+    handle->config      = *config;
     handle->actualSckHz = config->peripheralClockHz / (2u * (brg + 1u));
     handle->initialized = true;
     (void)dspic33ak_spi_set_result(handle, NORA_SPI_RESULT_OK);
     return true;
+}
+
+/* Stop the shifter before releasing CS: a timed-out byte must not complete in
+ * the following transaction. Leave the module OFF until explicit recovery. */
+static nora_spi_result_t dspic33ak_spi_stop_on_fault(nora_spi_handle_t *handle,
+                                                   const dspic33ak_spi_regs_t *r,
+                                                   nora_spi_result_t result)
+{
+    if (result == NORA_SPI_RESULT_TIMEOUT || result == NORA_SPI_RESULT_OVERFLOW)
+    {
+        dspic33ak_spi_reg_clear(r->con1, DSPIC33AK_SPI_CON1_ON);
+        dspic33ak_spi_drain_rx_if_ready(r);
+        dspic33ak_spi_reg_clear(r->stat, DSPIC33AK_SPI_STAT_SPIROV);
+        handle->recoveryRequired = true;
+    }
+    return result;
+}
+
+nora_spi_result_t nora_spi_recover(nora_spi_handle_t *handle)
+{
+    if (handle == 0) return NORA_SPI_RESULT_INVALID_ARG;
+    if (!handle->initialized)
+        return dspic33ak_spi_set_result(handle, NORA_SPI_RESULT_NOT_INITIALIZED);
+    if (handle->busy)
+        return dspic33ak_spi_set_result(handle, NORA_SPI_RESULT_BUSY);
+    if (!handle->recoveryRequired)
+        return dspic33ak_spi_set_result(handle, NORA_SPI_RESULT_OK);
+    nora_spi_config_t config = handle->config;
+    (void)nora_spi_init(handle, &config);
+    return handle->lastResult;
 }
 
 void nora_spi_deinit(nora_spi_handle_t *handle)
@@ -220,6 +283,7 @@ void nora_spi_deinit(nora_spi_handle_t *handle)
     handle->busy        = false;
     handle->overflow    = false;
     handle->actualSckHz = 0u;
+    handle->recoveryRequired = false;
     handle->lastResult  = NORA_SPI_RESULT_OK;
 }
 
@@ -425,18 +489,22 @@ nora_spi_result_t nora_spi_wait_done_ex(nora_spi_handle_t *handle,
         return dspic33ak_spi_set_result(handle, NORA_SPI_RESULT_NOT_INITIALIZED);
     }
 
+    if (handle->recoveryRequired)
+        return dspic33ak_spi_set_result(handle, NORA_SPI_RESULT_RECOVERY_REQUIRED);
     /* Wait for TX FIFO drained and shifter idle, then clear a stale overflow. */
     if (!dspic33ak_spi_wait_flag_clear(r->stat, DSPIC33AK_SPI_STAT_SPITBF, timeoutCount))
     {
-        return dspic33ak_spi_set_result(handle, NORA_SPI_RESULT_TIMEOUT);
+        return dspic33ak_spi_set_result(handle,
+            dspic33ak_spi_stop_on_fault(handle, r, NORA_SPI_RESULT_TIMEOUT));
     }
     if (!dspic33ak_spi_wait_flag_clear(r->stat, DSPIC33AK_SPI_STAT_SPIBUSY, timeoutCount))
     {
-        return dspic33ak_spi_set_result(handle, NORA_SPI_RESULT_TIMEOUT);
+        return dspic33ak_spi_set_result(handle,
+            dspic33ak_spi_stop_on_fault(handle, r, NORA_SPI_RESULT_TIMEOUT));
     }
 
     nora_spi_result_t ovf = dspic33ak_spi_check_and_clear_overflow(handle, r);
-    return dspic33ak_spi_set_result(handle, ovf);
+    return dspic33ak_spi_set_result(handle, dspic33ak_spi_stop_on_fault(handle, r, ovf));
 }
 
 
@@ -451,6 +519,7 @@ nora_spi_status_t nora_spi_get_status(const nora_spi_handle_t *handle)
     st.overflow    = false;
     st.lastResult  = NORA_SPI_RESULT_NOT_INITIALIZED;
     st.actualSckHz = 0u;
+    st.recoveryRequired = false;
 
     if (handle != 0)
     {
@@ -459,6 +528,7 @@ nora_spi_status_t nora_spi_get_status(const nora_spi_handle_t *handle)
         st.overflow    = handle->overflow;
         st.lastResult  = handle->lastResult;
         st.actualSckHz = handle->actualSckHz;
+        st.recoveryRequired = handle->recoveryRequired;
     }
 
     return st;
@@ -618,11 +688,10 @@ static void dspic33ak_spi_drain_rx_if_ready(const dspic33ak_spi_regs_t *r)
  * One full-duplex byte with timeout. rx may be NULL to discard the received
  * byte. Returns TIMEOUT if the TX-ready / RX-ready wait expires.
  *
- * If the RX-ready wait times out after SPIxBUF was written, try to drain a
- * late RX byte and clear a pending overflow so the next transaction does not
- * read stale data. The return value stays TIMEOUT; an overflow seen during
- * cleanup is only recorded in handle->overflow (TIMEOUT takes precedence and
- * a late byte arriving after the drain cannot be fully prevented here).
+ * TIMEOUT/OVERFLOW disable the module and latch recovery. The caller releases
+ * CS before recover(), which clears the stopped module's state and restores
+ * its saved configuration. No following transfer can consume a late RX byte
+ * while the module remains faulted.
  */
 static nora_spi_result_t dspic33ak_spi_xfer_one(nora_spi_handle_t *handle,
                                                      const dspic33ak_spi_regs_t *r,
@@ -630,10 +699,14 @@ static nora_spi_result_t dspic33ak_spi_xfer_one(nora_spi_handle_t *handle,
                                                      uint8_t *rx,
                                                      uint32_t timeoutCount)
 {
+    if (handle->recoveryRequired) return NORA_SPI_RESULT_RECOVERY_REQUIRED;
+    nora_spi_result_t ovf = dspic33ak_spi_check_and_clear_overflow(handle, r);
+    if (ovf != NORA_SPI_RESULT_OK)
+        return dspic33ak_spi_stop_on_fault(handle, r, ovf);
     /* Wait until TX buffer has space, load (starts transfer), wait RX, read. */
     if (!dspic33ak_spi_wait_flag_clear(r->stat, DSPIC33AK_SPI_STAT_SPITBF, timeoutCount))
     {
-        return NORA_SPI_RESULT_TIMEOUT;
+        return dspic33ak_spi_stop_on_fault(handle, r, NORA_SPI_RESULT_TIMEOUT);
     }
     *r->buf = (uint32_t)tx;
     if (!dspic33ak_spi_wait_flag_set(r->stat, DSPIC33AK_SPI_STAT_SPIRBF, timeoutCount))
@@ -641,7 +714,7 @@ static nora_spi_result_t dspic33ak_spi_xfer_one(nora_spi_handle_t *handle,
         /* Byte was launched but RX did not complete in time: clean up. */
         dspic33ak_spi_drain_rx_if_ready(r);
         (void)dspic33ak_spi_check_and_clear_overflow(handle, r);
-        return NORA_SPI_RESULT_TIMEOUT;
+        return dspic33ak_spi_stop_on_fault(handle, r, NORA_SPI_RESULT_TIMEOUT);
     }
 
     uint8_t in = (uint8_t)(*r->buf);
@@ -649,7 +722,8 @@ static nora_spi_result_t dspic33ak_spi_xfer_one(nora_spi_handle_t *handle,
     {
         *rx = in;
     }
-    return NORA_SPI_RESULT_OK;
+    return dspic33ak_spi_stop_on_fault(handle, r,
+        dspic33ak_spi_check_and_clear_overflow(handle, r));
 }
 
 /*

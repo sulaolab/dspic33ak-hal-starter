@@ -791,10 +791,9 @@ nora_itc_status_t nora_itc_irq_disable(nora_itc_list_t list)
 /*
  * `context` not `no_auto_psv`: the alternate W0-W7 array is inherently tied to the IPL
  * on dsPIC33A, so each nesting level gets its own bank and this thunk needs no prologue
- * push -- and a prologue push at an ISR's first instruction is the documented trigger of
- * the A1 silicon STACK ERROR. Rationale in full above the vectors in
- * nora_i2c_dspic33ak_device.c; the DO-NOT-REVERT case is in the application-level
- * ASRC clock control.
+ * push. Prologue pushes were associated with AK512 A1 STACK ERROR in controlled
+ * stress tests. W8+ are not banked; keep any necessary saves inside an out-of-line
+ * body and verify the emitted vector's entry after changing its register usage.
  */
 void __attribute__((interrupt, context)) _ITCInterrupt(void)
 {

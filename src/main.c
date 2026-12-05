@@ -309,9 +309,13 @@ int main(void)
      * Plug an I2C device into the MikroBUS A or B I2C header and it shows up. */
     {
         const nora_i2c_config_t i2c_cfg = {
-            .fcy_hz             = STARTER_CLOCK_FCY_HZ,           /* fcy = sysclk/2  */
-            .bus_hz             = 400000u,                       /* 400 kHz         */
-            .timeout_ms         = 5u,                            /* never hang      */
+            /* The board clock tree supplies the I2C peripheral clock at
+             * SYSCLK / 2. It is numerically equal to FCY, but this field is
+             * the peripheral input-clock contract. */
+            .peripheral_clock_hz = STARTER_CLOCK_SYS_HZ / 2u,
+            .bus_hz              = 400000u,                      /* 400 kHz         */
+            .brg_adjust_counts   = 0u,                           /* not calibrated  */
+            .timeout_ms          = 5u,                           /* never hang      */
             .get_ms             = nora_tick_timer_get_ms,
             .pending_timeout_ms = 50u,
         };

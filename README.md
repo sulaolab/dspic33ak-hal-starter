@@ -1,5 +1,22 @@
 # dspic33ak-hal-starter
 
+## HAL alignment preparation
+
+The preparation update keeps the ten published HAL module directories
+byte-identical with the canonical HAL surface (81 mapped files).
+NVM and UDID are not standalone publication targets in this pipeline, but
+their four existing starter files are also checked against canonical.
+The I2C caller now supplies `peripheral_clock_hz` rather than the former `fcy_hz`
+field. Its board clock contract is SYSCLK / 2 (100 MHz for this starter),
+and its 400 kHz BRG adjustment remains explicitly uncalibrated at zero.
+Electrical Fast-mode timing still needs measurement on the intended board;
+another product's BRG adjustment must not be copied across clocks blindly.
+
+HAL source alignment, host/package checks and XC-DSC compilation are separate
+from board acceptance. No firmware update or hardware test is implied by
+the preparation branch. Keep standalone publication and board validation
+as separately reviewed gates.
+
 ## dsPIC33AK HAL Starter with Dual-Partition Firmware Updater
 
 A ready-to-run MPLAB X starter project for the **dsPIC33AK512MPS512**.
@@ -491,6 +508,21 @@ working with. See [docs/open-touch.md](docs/open-touch.md) for the command set a
 the tuning procedure, and [docs/touch-addon.md](docs/touch-addon.md) for
 provenance and for what this deliberately does not do. Set
 `HAL_STARTER_ENABLE_TOUCH` to 0 in `src/app/app_config.h` to remove it.
+
+## HAL migration notes
+
+The SPI example explicitly selects CLKGEN9 and supplies its actual 200 MHz
+input, giving BRG 7 for the 12.5 MHz SCK request. Recompile callers with the
+updated SPI/I2C headers, zero-initialize SPI handles and initialize clockSource.
+After TIMEOUT/OVERFLOW, raise CS before recovering SPI; an interrupted flash
+write needs a device-specific decision before any retry. The minimal example
+still uses unbounded SPI calls and does not implement an automatic fault retry.
+
+I2C now uses peripheral_clock_hz and an inserted brg_adjust_counts field;
+convert positional initializers to designated fields. Its 100 MHz / 400 kHz /
+zero-adjustment configuration remains uncalibrated. GPIO CN has four shared
+callback slots by default; check attach and capacity before adding registrations.
+Clean builds and host tests do not qualify electrical timing or ISR deadlines.
 
 ## License
 

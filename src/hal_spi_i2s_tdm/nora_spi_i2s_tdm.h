@@ -29,7 +29,8 @@
 // Known sibling-HAL dependencies: nora_dma (required),
 // and the load monitor's use of the NORA high-resolution timer public API (nora_high_res_timer_*,
 // runtime-gated via is_initialized()) -- a clean sibling-HAL dependency, like nora_dma. The
-// debug-only deps (<stdio.h>, nora_tick_timer.h for timestamps, board_dbg_pins.h scope pins)
+// debug-only deps (<stdio.h>, nora_tick_timer.h for timestamps, an integrator-supplied
+// board_dbg_pins.h defining BOARD_DBG_PIN_E4/H0 and including nora_gpio.h)
 // are included only under ENA_TDM_DBG, so the default (debug-off) core pulls none of them.
 //===========================================================
 
@@ -637,6 +638,16 @@ bool nora_spi_i2s_tdm_set_rate_monotonic_priorities( nora_spi_i2s_tdm_inst_t* sh
 // the higher sample rate holds the higher priority -- is only checkable with a read side.
 uint8_t nora_spi_i2s_tdm_inst_irq_priority( const nora_spi_i2s_tdm_inst_t* inst );
 
+// RX block hand-off, for a caller that must see a block between its DMA completion and its
+// block callback (e.g. a higher-priority consumer of the data this leg produces). The RX-block
+// ISR increments the take sequence BEFORE it clears the RX DMA HALF/DONE status and marks the
+// event held until the ISR returns (after block_cb, or on an early return without one). Read
+// from a context this leg's RX-block ISR cannot preempt (a higher-priority ISR, or with it
+// masked): a block event is then either still pending in DMAxSTAT or taken here, never neither.
+// The sequence wraps at 16 bits; compare it for equality only. 0 / false for a bad instance.
+uint16_t nora_spi_i2s_tdm_inst_rx_take_seq( const nora_spi_i2s_tdm_inst_t* inst );
+bool     nora_spi_i2s_tdm_inst_rx_block_held( const nora_spi_i2s_tdm_inst_t* inst );
+
 // Snapshot the load monitor / status. The singleton forms report the PRIMARY leg
 // (primary_leg_index, default logical leg 0); the inst forms report a specific instance.
 // For the inst forms, block_count/deadline_miss/load AND running are that instance's;
@@ -650,6 +661,22 @@ extern bool nora_spi_i2s_tdm_inst_get_load( nora_spi_i2s_tdm_inst_t* inst,
 extern bool nora_spi_i2s_tdm_inst_get_status( nora_spi_i2s_tdm_inst_t* inst,
                                                    nora_spi_i2s_tdm_status_t* status,
                                                    bool clear_peak );
+
+// Forget one leg's (or the primary leg's) framed-transport error history: the SPIROV / SPITUR /
+// FRMERR block counts and the consecutive-FRMERR run reported by get_status() are zeroed.
+//
+// block_count, block_deadline_miss_count, the RX-DMA cause counters and the load peaks are NOT
+// touched -- a caller must never be able to erase the evidence that a leg is dead or missing
+// deadlines by asking for the frame-error history to be dropped. clear_peak on get_load()/
+// get_status() remains what it always was: the ISR load min/max/event peaks only.
+//
+// This exists for the one case the counters cannot handle themselves: the consecutive-FRMERR run
+// is cleared by observing a CLEAN block, so a burst that ends with the leg quiet (no further
+// block ISRs) leaves the run standing, and every later reader sees "misframed right now" for an
+// event that is over. A caller that has just re-initialised the clock source / codec knows the
+// history is stale and drops it here. Returns false and changes nothing on a bad instance.
+extern bool nora_spi_i2s_tdm_inst_clear_error_counts( nora_spi_i2s_tdm_inst_t* inst );
+extern bool nora_spi_i2s_tdm_clear_error_counts( void );
 
 
 

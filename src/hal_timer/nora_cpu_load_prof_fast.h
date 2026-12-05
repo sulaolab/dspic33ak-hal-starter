@@ -33,10 +33,9 @@
 // requirement on this part, not a style preference.
 //
 // dsPIC33AK512MPS512 rev A1 traps STACK ERROR on the `mov.l wN,[w15++]` register pushes a
-// compiler emits at the top of an interrupt handler (localised 2026-08-26 by controlled A/B;
-// see the long note above _CCP1Interrupt in the application-level ASRC clock control -- DO NOT
-// REVERT the
-// `__attribute__((interrupt, context))` there). Those vectors are push-free only because they
+// compiler emits at the top of an interrupt handler (localised 2026-08-26 by controlled A/B).
+// Keep `__attribute__((interrupt, context))` on the caller's vector and check its disassembly
+// for a push-free entry. Those vectors are push-free only because they
 // are LEAF handlers living entirely in the hardware-banked W0-W7.
 //
 // An inlined hook destroys that twice over: its body needs more than eight registers, and a
@@ -140,6 +139,17 @@ typedef struct
     volatile uint8_t  depth;
 
     volatile bool     initialized;
+
+#if NORA_CPU_LOAD_PROF_RUN_TOTALS
+    // Run totals (see nora_cpu_load_prof.h). Written only inside the masked hook bodies; read by
+    // nora_cpu_load_prof_run_mark() with a seq retry. All wrap; only differences are used.
+    volatile uint32_t run_self[NORA_CPU_LOAD_OWNER_COUNT];   // self ticks, never cleared
+    volatile uint32_t run_enters[NORA_CPU_LOAD_OWNER_COUNT]; // _enter calls per owner
+    volatile uint32_t run_seg_start;                         // tick the current owner's run began
+    volatile uint32_t run_seq;                               // bumped by every armed hook
+    volatile uint8_t  run_en;                                // 0 = hooks skip the run totals
+    volatile uint8_t  run_depth_max;                         // deepest ownership nesting seen
+#endif
 } nora_cpu_load_prof_state_t;
 
 // Defined by nora_cpu_load_prof_dspic33ak.c. External linkage because the inline hooks below are
@@ -181,11 +191,18 @@ static inline void nora_cpu_load_prof_unlock( unsigned int isr_state )
 // own time, so demand = legA_self + legB_self + stolen double-counts nothing.
 static inline void nora_cpu_load_prof_charge_seg( uint8_t own, uint32_t upto )
 {
-    const int32_t d = (int32_t)( upto - g_nora_cpu_load_prof.seg_start );
+    uint32_t d = upto - g_nora_cpu_load_prof.seg_start;
 
-    if( d <= 0 )
+    /* XC-DSC 4.00 can fold even an unsigned high-bit test into SUB + BRA LE.
+     * Separate the modulo subtraction from the comparison so its overflow flag
+     * cannot decide the interval sign. This register barrier emits no instruction;
+     * the following comparison must establish its own condition flags. */
+#if defined(__XC16__) || defined(__XC_DSC__)
+    __asm__ volatile ( "" : "+r" (d) : : "cc" );
+#endif
+    if( ( d == 0u ) || ( d >= 0x80000000UL ) )
     {
-        if( d < 0 )
+        if( d >= 0x80000000UL )
         {
             g_nora_cpu_load_prof.neg_delta++;
         }
@@ -271,7 +288,7 @@ static inline void nora_cpu_load_prof_charge( uint32_t now )
         return;
     }
 
-    while( (int32_t)( now - g_nora_cpu_load_prof.end ) >= 0 )
+    while( (uint32_t)( now - g_nora_cpu_load_prof.end ) < 0x80000000UL )
     {
         nora_cpu_load_prof_charge_seg( own, g_nora_cpu_load_prof.end );
         g_nora_cpu_load_prof.seg_start = g_nora_cpu_load_prof.end;
@@ -314,6 +331,52 @@ static inline void nora_cpu_load_prof_charge( uint32_t now )
 //===========================================================
 extern void nora_cpu_load_prof_enter( uint8_t id );
 extern void nora_cpu_load_prof_exit( void );
+
+#if NORA_CPU_LOAD_PROF_RUN_TOTALS
+// One consistent sample of the run totals, taken by code running as owner `own` (not from a
+// hook). self[] includes `own`'s open run up to t. No masking: retried while a hook ran between
+// the first and the last read, which can only happen a bounded number of times.
+typedef struct
+{
+    uint32_t t;
+    uint32_t self[NORA_CPU_LOAD_OWNER_COUNT];
+    uint32_t enters[NORA_CPU_LOAD_OWNER_COUNT];
+} nora_cpu_load_run_mark_t;
+
+// Host self-test only (a host-side harness that does not ship with this module): the point where a simulated preemption lands between
+// the timer read and the totals. Empty in the firmware.
+#ifndef NORA_CPU_LOAD_PROF_RUN_MARK_TEST_HOOK
+#define NORA_CPU_LOAD_PROF_RUN_MARK_TEST_HOOK()   do { } while( 0 )
+#endif
+
+static inline void nora_cpu_load_prof_run_mark( nora_cpu_load_run_mark_t* m, uint8_t own )
+{
+    uint32_t seq;
+    uint32_t seg;
+    uint8_t  i;
+
+    do
+    {
+        seq  = g_nora_cpu_load_prof.run_seq;
+        m->t = nora_high_res_timer_get_count();
+        NORA_CPU_LOAD_PROF_RUN_MARK_TEST_HOOK();
+        for( i = 0u; i < (uint8_t)NORA_CPU_LOAD_OWNER_COUNT; i++ )
+        {
+            m->self[i]   = g_nora_cpu_load_prof.run_self[i];
+            m->enters[i] = g_nora_cpu_load_prof.run_enters[i];
+        }
+        seg = g_nora_cpu_load_prof.run_seg_start;
+    } while( seq != g_nora_cpu_load_prof.run_seq );
+
+    m->self[own] += m->t - seg;
+}
+
+// Arm / disarm from the foreground. No lock: seg_start is written before run_en, so the worst a
+// racing hook can do is charge the first run segment to the owner it interrupted -- the totals
+// stay conserved, and the caller discards samples taken before it armed.
+void nora_cpu_load_prof_run_enable( bool on );
+uint8_t nora_cpu_load_prof_run_depth_max( void );
+#endif
 
 
 // Backend entry points used by the foreground API (nora_cpu_load_prof_dspic33ak.c).

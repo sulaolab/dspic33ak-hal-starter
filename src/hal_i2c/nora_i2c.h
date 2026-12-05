@@ -50,7 +50,7 @@ typedef enum {
  * nora_i2c_inst_is_valid() is false and init fails with NOT_PRESENT) rather than
  * being accepted into an array that no longer covers it. The HAL ships no
  * conf.h, so vendoring hal_i2c without one keeps the previous behaviour.
- * See board/i2c/nora_i2c_conf.h for this product's value.
+ * The integrator may supply nora_i2c_conf.h to choose a smaller instance count.
  */
 #if !defined( NORA_I2C_INST_SUPPORTED_COUNT )
 #  if defined( __has_include )

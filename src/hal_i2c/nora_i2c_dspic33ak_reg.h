@@ -39,12 +39,17 @@ typedef struct {
     volatile uint32_t *BITO;
     volatile uint32_t *LBRG;
     volatile uint32_t *HBRG;
+    volatile uint32_t *HDLYC;
     volatile uint32_t *TRN;
     volatile uint32_t *RCV;
     volatile uint32_t *ADD;    /* slave own-address (I2CxADD) */
     volatile uint32_t *MSK;    /* slave address mask (I2CxMSK) */
     volatile uint32_t *INTC;   /* interrupt control (I2CxINTC) */
 } nora_i2c_regs_t;
+
+/* I2CxHDLYC bits */
+#define NORA_I2C_HDLYC_HIDLYCEN (1UL << 31)
+#define NORA_I2C_HDLYC_VALUE_MASK 0x0000FFFFUL
 
 /* I2CxCON1 bits */
 #define NORA_I2C_CON1_SEN      (1UL << 0)   /* I2CxCON1bits.SEN */

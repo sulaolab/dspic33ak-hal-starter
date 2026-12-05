@@ -265,6 +265,28 @@ uint32_t nora_high_res_timer_elapsed_us_x10(uint32_t start_count)
         nora_high_res_timer_elapsed_count(start_count));
 }
 
+uint32_t nora_high_res_timer_clk_hz(void)
+{
+    return high_res_timer_clk_hz;
+}
+
+nora_high_res_timer_status_t nora_high_res_timer_set_clk_hz(uint32_t clk_hz)
+{
+    if (clk_hz == 0u) {
+        return NORA_HIGH_RES_TIMER_ERR_INVALID_ARG;
+    }
+    if (!high_res_timer_initialized) {
+        return NORA_HIGH_RES_TIMER_ERR_NOT_INITIALIZED;
+    }
+
+    /* Divisor only -- see the header. No register is written, so the counter does
+     * not jump and an interval straddling this call is still a valid interval; it
+     * simply converts with the corrected scale. */
+    high_res_timer_clk_hz = clk_hz;
+
+    return NORA_HIGH_RES_TIMER_OK;
+}
+
 static uint32_t count_to_units(uint32_t count, uint64_t units_per_second)
 {
     uint64_t converted;
