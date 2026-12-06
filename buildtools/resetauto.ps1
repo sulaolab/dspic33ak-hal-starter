@@ -8,6 +8,7 @@
 #   .\buildtools\resetauto.ps1 -Verbose              # pass --verbose through to the reset tool
 #
 # An argument flashauto.ps1 does not declare is refused there (exit 2, nothing reset) --
-# including the removed -CleanJava; the exit code is passed on so a caller sees the refusal.
+# including the removed -CleanJava -- and so is an abbreviated name (-Dry for -DryRun);
+# the exit code is passed on so a caller sees the refusal.
 & (Join-Path $PSScriptRoot 'flashauto.ps1') -Reset @args
 exit $LASTEXITCODE
